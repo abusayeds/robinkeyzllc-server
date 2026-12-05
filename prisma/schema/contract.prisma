@@ -136,7 +136,9 @@ model DeadMoney {
   id       Int @id @default(autoincrement())
   leagueId Int
   teamId   Int
-  playerId Int
+  // Null only for a Second-Apron repeater charge, which belongs to the team
+  // and to no player.
+  playerId Int?
 
   seasonStartYear Int
   amount          Int
@@ -145,12 +147,18 @@ model DeadMoney {
   // has to say which it is.
   isStretched Boolean @default(false)
 
+  // V5 — the Second-Apron repeater charge is dead cap like a waiver's, so it
+  // counts against the cap everywhere dead money does, but it is flagged
+  // apart: it is left out of Total League Salaries for the Average Player
+  // Salary, and the books show it on its own line.
+  kind DeadMoneyKind @default(waiver)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
   team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  player Player @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  player Player? @relation(fields: [playerId], references: [id], onDelete: Restrict)
 
   @@unique([leagueId, teamId, playerId, seasonStartYear])
   @@index([leagueId, teamId])

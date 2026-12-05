@@ -5,6 +5,8 @@ import { AppError } from '../../common/errors/appError';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
 import { HardCapService } from '../cap/hard-cap.service';
+import { AverageSalaryService } from '../cap/average-salary.service';
+import { TaxHistoryAdminService } from '../tax-history/tax-history-admin.service';
 import { NotificationService } from '../notification/notification.service';
 import { buildDefaultCalendar, nextSeason } from './calendar.template';
 import {
@@ -31,6 +33,8 @@ export class LeagueService {
     private readonly notificationService: NotificationService,
     private readonly capService: CapService,
     private readonly hardCap: HardCapService,
+    private readonly averageSalary: AverageSalaryService,
+    private readonly taxHistory: TaxHistoryAdminService,
   ) {}
   private currentSeason(now = new Date()) {
     const year = now.getFullYear();
@@ -76,6 +80,16 @@ export class LeagueService {
         calendarEvents: { create: buildDefaultCalendar(season) },
       },
     });
+
+    // V5 — a startup league's first-season Average Player Salary is locked at
+    // creation from the NBA's starting salaries (the Super Admin's contract
+    // reference). If those are not loaded yet it is locked the first time the
+    // league's cap is read once they are. A league that switches to import
+    // has it replaced when its import is confirmed.
+    const seasonStartYear = parseSeasonLabel(season);
+    if (seasonStartYear) {
+      await this.averageSalary.lockStartupSeason(league.id, seasonStartYear);
+    }
 
     return this.toSummary(league, LeagueRole.commissioner, null);
   }
@@ -473,6 +487,7 @@ export class LeagueService {
       leagueId: settings.leagueId,
       setupMode: settings.setupMode,
       setupLocked: settings.setupLocked,
+      importDeadline: settings.importDeadline?.toISOString() ?? null,
       freeAgencyStyle: settings.freeAgencyStyle,
       trading: {
         salaryMatching: settings.salaryMatching,
@@ -727,10 +742,28 @@ export class LeagueService {
       ? await this.hardCap.clearForRollover(leagueId, targetYear)
       : { cleared: 0 };
 
+    // V5 — Tax Day for the season just ending, if the deadline job has not
+    // recorded it (a league with no trade deadline on its calendar, say).
+    // Teams already recorded keep their pill. With it in place the new
+    // league year's window drops the oldest pill and adds this one.
+    const sourceYear = parseSeasonLabel(source);
+    const taxDay = sourceYear
+      ? await this.taxHistory.recordTaxDay(leagueId, sourceYear)
+      : { recorded: 0, charged: 0 };
+
+    // V5 — at the new league year: add up last season's salaries, divide by
+    // teams × 13.2, grow by 104.5%, and lock it for the new year.
+    const average = targetYear
+      ? await this.averageSalary.lockRollover(leagueId, targetYear)
+      : null;
+
     return {
       season: target,
       created: rows.length,
       hardCapsCleared: hardCaps.cleared,
+      averagePlayerSalary: average?.estimatedAverage ?? null,
+      taxDayRecorded: taxDay.recorded,
+      repeaterCharges: taxDay.charged,
     };
   }
 

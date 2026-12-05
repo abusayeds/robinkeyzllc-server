@@ -174,6 +174,13 @@ export function autoHeadline(
         : 'Draft selection';
     }
 
+    case NewsItemType.taxHistory: {
+      const team = teams[0];
+      return team
+        ? `Commissioner updates ${shortOf(team)} tax history`
+        : 'Commissioner updates tax history';
+    }
+
     case NewsItemType.veto: {
       const named = teams.map(shortOf).join('–');
       return named

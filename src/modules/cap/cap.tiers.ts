@@ -77,6 +77,11 @@ export type MaxIncomingInput = {
    * post-trade tier would send it to the bands instead.
    */
   wasBelowCapBefore: boolean;
+  /**
+   * V5 — a Repeat Taxpayer between the tax line and the first apron matches
+   * at 100% instead of Avora's 110% + $100,000.
+   */
+  isRepeatTaxpayer?: boolean;
 };
 
 /**
@@ -120,6 +125,17 @@ export function maxIncomingSalary(input: MaxIncomingInput): MaxIncoming {
     return {
       limit,
       ruleName: `${TIER_LABEL[tierAfter]} rule`,
+      formula: `up to 100% of what they send, ${money(limit)}`,
+      usedCapRoom: false,
+    };
+  }
+
+  // V5 — a Repeat Taxpayer over the tax line matches at 100%.
+  if (tierAfter === TIER.luxuryTax && input.isRepeatTaxpayer) {
+    const limit = Math.floor(outgoing);
+    return {
+      limit,
+      ruleName: 'Repeat Taxpayer rule',
       formula: `up to 100% of what they send, ${money(limit)}`,
       usedCapRoom: false,
     };
@@ -237,16 +253,17 @@ export function toolsFor(tier: Tier, isRepeatTaxpayer: boolean): Tools {
       break;
   }
 
-  // Rule 8.4 — while a Repeat Taxpayer is above the tax line it loses every
-  // MLE, the Bi-Annual, aggregation and trade exceptions. Sign-and-trade
-  // acquisitions, Bird rights and minimum contracts stay (Rule 8.5).
+  // V5 (replacing Rule 8.4's list) — while a Repeat Taxpayer is above the
+  // tax line it loses every MLE, the Bi-Annual and trade exceptions. Salary
+  // aggregation is still allowed; the minimum exception, Bird rights, pick
+  // contracts and the Disabled Player Exception stay. Above the second apron
+  // the apron rules already take these away.
   if (
     isRepeatTaxpayer &&
     (tier === TIER.luxuryTax ||
       tier === TIER.firstApron ||
       tier === TIER.secondApron)
   ) {
-    base.canAggregate = false;
     base.canUseTradeException = false;
     base.canUseNonTaxpayerMle = false;
     base.canUseTaxpayerMle = false;

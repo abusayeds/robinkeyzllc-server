@@ -13,6 +13,7 @@ import {
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PlayerService } from '../player/player.service';
+import { AverageSalaryService } from '../cap/average-salary.service';
 import { ParsedCell, parseSalaryCell } from './import.cells';
 import { readImportFile } from './import.csv';
 import {
@@ -44,6 +45,7 @@ export class ImportService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly playerService: PlayerService,
+    private readonly averageSalary: AverageSalaryService,
   ) {}
 
   /**
@@ -413,6 +415,18 @@ export class ImportService {
         data: { setupLocked: true },
       });
     });
+
+    // V5 — an import league's first-season Average Player Salary is locked
+    // from the salaries just imported, with no 104.5% added: they already
+    // are this season's. A re-import before the deadline replaces it.
+    const league = await this.prisma.league.findUnique({
+      where: { id: leagueId },
+      select: { season: true },
+    });
+    const seasonStartYear = parseSeasonLabel(league?.season ?? '');
+    if (seasonStartYear) {
+      await this.averageSalary.lockFirstSeason(leagueId, seasonStartYear);
+    }
 
     return this.getPreview(leagueId, batchId);
   }

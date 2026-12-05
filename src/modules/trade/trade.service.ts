@@ -1,6 +1,5 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
-  CalendarPhase,
   LeaguePlayerStatus,
   LeagueRole,
   Prisma,
@@ -14,6 +13,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
 import { HardCapService } from '../cap/hard-cap.service';
+import { TaxHistoryService } from '../cap/tax-history.service';
 import {
   HardCapTrigger,
   NotificationType,
@@ -31,6 +31,7 @@ import { APRON_LABEL } from '../cap/cap.hardcap';
 import { NewsPublisher } from '../news/news.publisher';
 import { NotificationService } from '../notification/notification.service';
 import { maxIncomingSalary } from '../cap/cap.tiers';
+import { deadlinePassed, findTradeDeadline } from '../league/trade-deadline';
 import { EvaluateTradeDto } from './dto/evaluate-trade.dto';
 import { ProposeTradeDto, TradeAssetDto } from './dto/propose-trade.dto';
 import {
@@ -133,6 +134,7 @@ export class TradeService {
     private readonly prisma: PrismaService,
     private readonly cap: CapService,
     private readonly hardCap: HardCapService,
+    private readonly taxHistory: TaxHistoryService,
     private readonly news: NewsPublisher,
     private readonly notifications: NotificationService,
   ) {}
@@ -1189,7 +1191,13 @@ export class TradeService {
       null;
 
     for (const asset of payload.assets) {
-      if (asset.fromTeamId === asset.toTeamId) {
+      // A trade exception is the one asset that may point at its own holder:
+      // that is how a team *uses* its exception to absorb salary (Rule 7.4),
+      // as opposed to trading it away (Rule 7.5). Every other asset must move.
+      if (
+        asset.fromTeamId === asset.toTeamId &&
+        asset.kind !== TradeAssetKind.tradeException
+      ) {
         throw new AppError(
           HttpStatus.BAD_REQUEST,
           'An asset cannot be sent to the team that already holds it.',
@@ -1490,6 +1498,14 @@ export class TradeService {
       league.cap,
     );
 
+    // V5 — Repeat Taxpayer status is set at the start of the league year from
+    // the previous four Tax Days. The rules apply it only while the team
+    // finishes the trade over the tax line (Rule 3.4).
+    const repeaters = await this.taxHistory.repeaters(
+      leagueId,
+      league.seasonStartYear,
+    );
+
     for (const team of teams) {
       const [years, dead, holds, roster, twoWay] = await Promise.all([
         this.prisma.contractYear.findMany({
@@ -1566,10 +1582,7 @@ export class TradeService {
           years.reduce((sum, year) => sum + year.capHit, 0) +
           (dead._sum.amount ?? 0) +
           (holds._sum.amount ?? 0),
-        // Article 8 needs a tax-season history that does not exist yet, so no
-        // team is a Repeat Taxpayer until that is built. Recorded in
-        // 11-cba-spec.md rather than guessed at.
-        isRepeatTaxpayer: false,
+        isRepeatTaxpayer: repeaters.has(team.id),
         hardCap: hardCaps.get(team.id) ?? null,
         exceptions: exceptionRows
           .filter((row) => row.teamId === team.id)
@@ -1596,15 +1609,11 @@ export class TradeService {
     const seasonStartYear =
       parseSeasonLabel(league.season) ?? new Date().getUTCFullYear();
 
-    const deadline = await this.prisma.leagueCalendarEvent.findFirst({
-      where: {
-        leagueId,
-        season: league.season,
-        phase: CalendarPhase.trades,
-      },
-      select: { title: true, startDate: true, endDate: true },
-      orderBy: { startDate: 'asc' },
-    });
+    const deadline = await findTradeDeadline(
+      this.prisma,
+      leagueId,
+      league.season,
+    );
 
     const cap = await this.cap.forLeague(leagueId, seasonStartYear);
 
@@ -1627,9 +1636,7 @@ export class TradeService {
       commissionerTradeApproval:
         league.settings?.commissionerTradeApproval ?? false,
       // No trade date on the calendar means no deadline to be past.
-      deadlinePassed: deadline
-        ? (deadline.endDate ?? deadline.startDate) < new Date()
-        : false,
+      deadlinePassed: deadline ? deadlinePassed(deadline) : false,
       deadlineLabel: deadline?.title ?? null,
     };
   }

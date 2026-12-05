@@ -29,6 +29,7 @@ import { ScoringModule } from './modules/scoring/scoring.module';
 import { TransactionsModule } from './modules/transactions/transactions.module';
 import { PlatformModule } from './modules/platform/platform.module';
 import { NewsModule } from './modules/news/news.module';
+import { TaxHistoryModule } from './modules/tax-history/tax-history.module';
 
 @Module({
   imports: [
@@ -64,6 +65,7 @@ import { NewsModule } from './modules/news/news.module';
     TransactionsModule,
     PlatformModule,
     NewsModule,
+    TaxHistoryModule,
   ],
   controllers: [AppController],
 })

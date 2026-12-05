@@ -109,13 +109,21 @@ export function extensionLimits(input: {
       ? 'Rule 10.8 — 30% of the cap, commissioner approved'
       : 'Rule 10.8 — 25% of the cap';
   } else {
-    // Rule 10.7 — 140% of his current salary, capped at the maximum.
-    const ceiling = Math.round(priorSalary * 1.4);
+    // Rule 10.7 — 140% of his current salary, capped at the maximum. V5
+    // adds the league's Estimated Average Player Salary as the other base:
+    // Year 1 may reach 140% of whichever is higher, as the NBA's veteran
+    // extension does, so a player on a small deal can still be extended to
+    // a fair figure.
+    const bySalary = Math.round(priorSalary * 1.4);
+    const byAverage = Math.round(cap.averagePlayerSalary * 1.4);
+    const ceiling = Math.max(bySalary, byAverage);
     maxFirstYear = Math.min(ceiling, maximum);
     basis =
-      ceiling <= maximum
-        ? 'Rule 10.7 — 140% of his current salary'
-        : 'Rule 10.2 — his maximum salary';
+      ceiling > maximum
+        ? 'Rule 10.2 — his maximum salary'
+        : byAverage > bySalary
+          ? "V5 — 140% of the league's Estimated Average Player Salary"
+          : 'Rule 10.7 — 140% of his current salary';
   }
 
   return {

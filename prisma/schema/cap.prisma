@@ -12,18 +12,67 @@ model CapYear {
   // The year the league year starts in: 2026 means 2026-27.
   seasonStartYear Int @unique
 
-  salaryCap           Int
-  luxuryTax           Int
-  firstApron          Int
-  secondApron         Int
-  // Rule 10.12 reads cap holds against this, so it is entered too and is not
-  // derivable from the cap.
-  averagePlayerSalary Int
+  salaryCap   Int
+  luxuryTax   Int
+  firstApron  Int
+  secondApron Int
+  // V5: the average player salary is no longer entered here. Every league has
+  // its own contracts, so each works out its own — see LeagueAverageSalary.
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([seasonStartYear])
+}
+
+// V5 — one league's Average Player Salary for one league year, locked.
+//
+//   Average   = Total League Salaries ÷ (Number of Teams × 13.2)
+//   Estimated = last season's Average × 104.5%
+//
+// Total League Salaries counts every active contract and all dead cap, and
+// leaves out cap holds, the Second-Apron repeater charge, exceptions, offers
+// on hold and two-way deals. The divisor is always teams × 13.2, never the
+// actual player count. Both figures are rounded to the nearest $1,000.
+//
+// Set once and left alone for the league year: at a league's first season it
+// is worked out from that season's own salaries with no 104.5% (the import or
+// the NBA's starting salaries already are this season's), and at each rollover
+// from the season just finished, grown by 104.5%.
+model LeagueAverageSalary {
+  id       Int @id @default(autoincrement())
+  leagueId Int
+
+  seasonStartYear Int
+
+  method AverageSalaryMethod
+
+  // Whose salaries were added up: this season at a first season, last season
+  // at a rollover.
+  sourceSeasonStartYear Int
+
+  // A league's payroll passes $2.1B (the client's 20-team example is $3.4B),
+  // which is beyond a 32-bit Int.
+  totalSalaries BigInt
+  teamCount     Int
+
+  // Total ÷ (teams × 13.2), to the nearest $1,000. Early Bird re-signings read
+  // this one: "105% of last season's average".
+  average Int
+
+  // The figure the rules use during the season: extensions, cap holds.
+  // Equal to `average` at a first season.
+  estimatedAverage Int
+
+  // A startup league measures its first season on the NBA's starting
+  // salaries, spread over the NBA's own thirty teams.
+  fromNbaSalaries Boolean @default(false)
+
+  lockedAt DateTime @default(now())
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+
+  @@unique([leagueId, seasonStartYear])
 }
 
 // Rule 2.4 — calculated from the salary cap, and editable by the Super Admin.

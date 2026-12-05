@@ -380,6 +380,7 @@ export function exceptionSpend(
     cap: context.cap,
     capRoomBefore: context.cap.salaryCap - side.committed,
     wasBelowCapBefore: side.committed < context.cap.salaryCap,
+    isRepeatTaxpayer: side.isRepeatTaxpayer,
   });
 
   return exceptionOutcome(side, context.cap, tier, limit).used.map((row) => ({
@@ -443,6 +444,7 @@ function outgoingNeededFor(
       cap: context.cap,
       capRoomBefore: context.cap.salaryCap - side.committed,
       wasBelowCapBefore: side.committed < context.cap.salaryCap,
+      isRepeatTaxpayer: side.isRepeatTaxpayer,
     }).limit;
 
   let low = Math.ceil(side.outgoing);
@@ -661,6 +663,7 @@ function teamChecks(
     cap,
     capRoomBefore: cap.salaryCap - side.committed,
     wasBelowCapBefore: side.committed < cap.salaryCap,
+    isRepeatTaxpayer: side.isRepeatTaxpayer,
   });
   const exceptions = exceptionOutcome(side, cap, tier, limit);
 
@@ -873,9 +876,8 @@ function apronChecks(
         label: `${side.shortName} can't combine player salaries`,
         pass: false,
         severity: 'blocking',
-        math: side.isRepeatTaxpayer
-          ? 'A Repeat Taxpayer above the Luxury Tax Line cannot combine salaries.'
-          : unmatched && largest
+        math:
+          unmatched && largest
             ? `Above the Second Apron, each incoming player must be matched by one outgoing player. ${unmatched.name} (${money(unmatched.salary)}) earns more than any single ${side.shortName} player being sent (largest: ${largest.name}, ${money(largest.salary)}).`
             : 'Above the Second Apron, each incoming player must be matched by one outgoing player.',
         toFix,

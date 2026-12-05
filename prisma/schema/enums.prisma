@@ -313,6 +313,9 @@ enum NewsItemType {
   offerSheet
   draftPick
   veto
+  // V5 — a commissioner override of a Repeat Taxpayer pill after the
+  // import deadline, posted so every owner can see it.
+  taxHistory
 }
 
 // Reserved for later: every post is standard for now.
@@ -329,4 +332,33 @@ enum NewsItemSource {
   draftSlot
   draftPickEvent
   contract
+  taxHistoryOverride
+}
+
+// V5 — how a league's Average Player Salary was set for a league year.
+enum AverageSalaryMethod {
+  // From the league's own salaries in its first season, with no 104.5%.
+  firstSeason
+  // From the season just finished, grown by 104.5%.
+  rollover
+}
+
+// V5 — where a team stood on Tax Day (the league's trade deadline).
+enum TaxSeasonStatus {
+  under
+  overTax
+  overSecondApron
+}
+
+// Who set a Tax Day pill: Avora at the deadline, or a commissioner.
+enum TaxSeasonSource {
+  taxDay
+  commissioner
+}
+
+// V5 — waiver dead money and the Second-Apron repeater charge are both dead
+// cap, but the Average Player Salary counts only the first.
+enum DeadMoneyKind {
+  waiver
+  repeaterCharge
 }

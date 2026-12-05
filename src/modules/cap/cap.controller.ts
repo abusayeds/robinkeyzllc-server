@@ -20,6 +20,7 @@ import { CapYearDto } from './dto/cap-year.dto';
 import { ContractReferenceDto } from './dto/contract-reference.dto';
 import { CapService } from './cap.service';
 import { HardCapService } from './hard-cap.service';
+import { AverageSalaryService } from './average-salary.service';
 
 // Article 2 — the global figures belong to the platform, so editing them is a
 // Super Admin route. A league reads its own effective figures separately.
@@ -153,6 +154,7 @@ export class LeagueCapController {
   constructor(
     private readonly capService: CapService,
     private readonly hardCapService: HardCapService,
+    private readonly averageSalaryService: AverageSalaryService,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -175,13 +177,18 @@ export class LeagueCapController {
     @Param('leagueId', ParseIntPipe) leagueId: number,
   ) {
     const seasonStartYear = await this.seasonOf(leagueId);
-    const data = await this.capService.forLeague(leagueId, seasonStartYear);
+    const [cap, averageSalary] = await Promise.all([
+      this.capService.forLeague(leagueId, seasonStartYear),
+      // V5 — how this league's Average Player Salary was reached, for the
+      // commissioner's Salary Cap Settings page.
+      this.averageSalaryService.forLeague(leagueId, seasonStartYear),
+    ]);
 
     sendResponse(res, {
       statusCode: HttpStatus.OK,
       success: true,
       message: 'Cap figures retrieved successfully',
-      data,
+      data: { ...cap, averageSalary },
     });
   }
 

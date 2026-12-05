@@ -21,6 +21,12 @@ model LeagueSettings {
   pickTradingWindowDrafts     Int     @default(7)
   commissionerTradeApproval   Boolean @default(false)
 
+  // V5 — the commissioner's import deadline. Until it passes, setup data such
+  // as the Repeat Taxpayer history is edited freely; after it, every change
+  // is an override and is posted to the league activity log. Null means the
+  // commissioner has not set one, so setup is still open.
+  importDeadline DateTime?
+
   // Rule 2.1 — a league uses either the app's default figures, maintained by
   // the Super Admin each league year, or its own. A default league leaves the
   // four below null and reads CapYear instead; updates never overwrite a

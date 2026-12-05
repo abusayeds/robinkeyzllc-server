@@ -250,6 +250,7 @@ export class RosterService {
           id: true,
           amount: true,
           isStretched: true,
+          kind: true,
           player: { select: { id: true, name: true } },
         },
       }),
@@ -309,10 +310,12 @@ export class RosterService {
       },
       deadMoneyRows: dead.map((row) => ({
         id: row.id,
-        playerId: row.player.id,
-        name: row.player.name,
+        playerId: row.player?.id ?? null,
+        // V5 — the Second-Apron repeater charge belongs to no player.
+        name: row.player?.name ?? 'Second-Apron repeater charge',
         amount: row.amount,
         isStretched: row.isStretched,
+        kind: row.kind,
       })),
       capHoldRows: holds.map((row) => ({
         id: row.id,

@@ -128,15 +128,15 @@ model PlayerSeasonAverage {
   gamesPlayed Int
   minutes     String?
 
-  pts   Float
-  reb   Float
-  ast   Float
-  stl   Float
-  blk   Float
-  to    Float
-  fg3m  Float
-  fgPct Float
-  ftPct Float
+  pts    Float
+  reb    Float
+  ast    Float
+  stl    Float
+  blk    Float
+  to     Float
+  fg3m   Float
+  fgPct  Float
+  ftPct  Float
   fg3Pct Float?
 
   // His age that season, as the feed reports it. balldontlie carries no

@@ -69,6 +69,8 @@ const CATEGORY_OF: Record<NewsItemType, NewsCategory> = {
   waiver: 'Waiver',
   claim: 'Waiver',
   draftPick: 'Draft',
+  // V5 — a Repeat Taxpayer pill changed after the import deadline.
+  taxHistory: 'Commissioner',
 };
 
 const LIMIT = 40;

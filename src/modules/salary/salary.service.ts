@@ -13,6 +13,11 @@ import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
 import { tierFor, toolsFor, TIER, TIER_LABEL } from '../cap/cap.tiers';
 import type { EffectiveCap } from '../cap/cap.service';
+import { repeaterRestrictions, taxWindow } from '../cap/tax-history.rules';
+import {
+  TaxHistoryService,
+  type TeamTaxHistory,
+} from '../cap/tax-history.service';
 
 // Tiers moved to the cap engine when the CBA arrived: Article 3 defines five
 // of them, with names the rule book uses, and they are read by trades and
@@ -37,37 +42,76 @@ const OUTLOOK_SEASONS = 7;
  * spent is not deducted: that ledger is Article 9, which is not built, so
  * `available` means "this tier allows it", never "it is still unspent".
  */
-function exceptionsFor(cap: EffectiveCap, committed: number) {
+function exceptionsFor(
+  cap: EffectiveCap,
+  committed: number,
+  isRepeatTaxpayer = false,
+) {
   const tools = toolsFor(tierFor(committed, cap), false);
 
+  // V5 — a Repeat Taxpayer over the tax line can't use any mid-level
+  // exception or the bi-annual. Above the second apron the apron rules
+  // already block them, so the apron's own reason is kept there.
+  const repeaterBlocks =
+    isRepeatTaxpayer &&
+    cap.isSet &&
+    committed > cap.luxuryTax &&
+    committed <= cap.secondApron;
+
+  const blockable = (
+    key: string,
+    label: string,
+    amount: number,
+    available: boolean,
+    reason: string,
+  ) =>
+    repeaterBlocks
+      ? {
+          key,
+          label,
+          amount,
+          available: false,
+          why: 'Blocked · Repeat taxpayer',
+          blockedBy: 'repeatTaxpayer' as const,
+        }
+      : {
+          key,
+          label,
+          amount,
+          available,
+          why: available ? null : reason,
+          blockedBy: null,
+        };
+
   return [
-    {
-      key: 'nonTaxpayerMle',
-      label: 'Non-Taxpayer MLE',
-      amount: cap.nonTaxpayerMle,
-      available: tools.canUseNonTaxpayerMle,
-      why: tools.canUseNonTaxpayerMle ? null : 'No room under the 1st apron',
-    },
-    {
-      key: 'taxpayerMle',
-      label: 'Taxpayer MLE',
-      amount: cap.taxpayerMle,
-      available: tools.canUseTaxpayerMle,
-      why: tools.canUseTaxpayerMle ? null : 'No room under the 2nd apron',
-    },
-    {
-      key: 'biAnnual',
-      label: 'Bi-annual exception',
-      amount: cap.biAnnualException,
-      available: tools.canUseBiAnnual,
-      why: tools.canUseBiAnnual ? null : 'No room under the 1st apron',
-    },
+    blockable(
+      'nonTaxpayerMle',
+      'Non-Taxpayer MLE',
+      cap.nonTaxpayerMle,
+      tools.canUseNonTaxpayerMle,
+      'No room under the 1st apron',
+    ),
+    blockable(
+      'taxpayerMle',
+      'Taxpayer MLE',
+      cap.taxpayerMle,
+      tools.canUseTaxpayerMle,
+      'No room under the 2nd apron',
+    ),
+    blockable(
+      'biAnnual',
+      'Bi-annual exception',
+      cap.biAnnualException,
+      tools.canUseBiAnnual,
+      'No room under the 1st apron',
+    ),
     {
       key: 'roomException',
       label: 'Room MLE',
       amount: cap.roomException,
       available: tools.canUseRoomException,
       why: tools.canUseRoomException ? null : 'Only under the cap',
+      blockedBy: null,
     },
     {
       key: 'minimum',
@@ -75,6 +119,7 @@ function exceptionsFor(cap: EffectiveCap, committed: number) {
       amount: null,
       available: true,
       why: null,
+      blockedBy: null,
     },
   ];
 }
@@ -128,6 +173,7 @@ export class SalaryService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly capService: CapService,
+    private readonly taxHistory: TaxHistoryService,
   ) {}
 
   /**
@@ -335,6 +381,7 @@ export class SalaryService {
             minPlayerSalary: true,
             hardCapEnabled: true,
             hardCapThreshold: true,
+            importDeadline: true,
           },
         },
       },
@@ -345,6 +392,14 @@ export class SalaryService {
 
     const seasonStartYear =
       season ?? parseSeasonLabel(league.season) ?? new Date().getUTCFullYear();
+
+    // V5 — every team's Repeat Taxpayer history, for the pills on each row
+    // and the editor in the expanded panel.
+    const taxHistory = await this.taxHistory.forLeague(
+      leagueId,
+      seasonStartYear,
+    );
+    const importDeadline = league.settings?.importDeadline ?? null;
 
     // Article 2 — the thresholds are the Super Admin's entered figures for
     // this league year, or the league's own if it uses custom numbers. They
@@ -397,6 +452,7 @@ export class SalaryService {
           teamId: true,
           amount: true,
           isStretched: true,
+          kind: true,
           player: { select: { id: true, name: true } },
         },
       }),
@@ -421,6 +477,13 @@ export class SalaryService {
     return {
       seasonStartYear,
       cap,
+      taxHistoryEditor: {
+        seasons: taxWindow(seasonStartYear),
+        importDeadline: importDeadline?.toISOString() ?? null,
+        // Until the deadline the pills are setup data; after it, a change is
+        // an override and is posted to the league activity log.
+        deadlinePassed: importDeadline ? importDeadline < new Date() : false,
+      },
       teams: teams.map((team) => {
         const teamContracts = (contractsByTeam.get(team.id) ?? []).map((row) =>
           this.toContract(row, seasonStartYear),
@@ -442,8 +505,18 @@ export class SalaryService {
         );
         const totalCommitted = payroll + deadMoneyTotal + capHoldTotal;
 
+        const history = taxHistory.get(team.id);
+
         return {
           ...team,
+          taxHistory: history
+            ? {
+                pills: history.pills,
+                overCount: history.overCount,
+                isRepeater: history.isRepeater,
+                oneSeasonAway: history.oneSeasonAway,
+              }
+            : null,
           payroll,
           deadMoney: deadMoneyTotal,
           capHolds: capHoldTotal,
@@ -460,10 +533,12 @@ export class SalaryService {
           contracts: teamContracts,
           deadMoneyRows: teamDead.map((row) => ({
             id: row.id,
-            playerId: row.player.id,
-            name: row.player.name,
+            playerId: row.player?.id ?? null,
+            // V5 — the Second-Apron repeater charge belongs to no player.
+            name: row.player?.name ?? 'Second-Apron repeater charge',
             amount: row.amount,
             isStretched: row.isStretched,
+            kind: row.kind,
           })),
           capHoldRows: teamHolds.map((row) => ({
             id: row.id,
@@ -513,6 +588,10 @@ export class SalaryService {
     const first =
       parseSeasonLabel(league.season) ?? new Date().getUTCFullYear();
     const last = first + span - 1;
+
+    // V5 — this league year's Repeat Taxpayer status. Future seasons depend
+    // on Tax Days that have not happened, so it is applied to this one only.
+    const history = await this.taxHistory.forTeam(leagueId, teamId, first);
 
     // Article 2 holds a cap per league year, so every season is measured
     // against its own rather than all of them against today's.
@@ -689,9 +768,45 @@ export class SalaryService {
           // Article 6 — what this payroll could still sign with, that
           // season. Nothing is deducted for an exception already spent:
           // that ledger is Article 9, which is not built.
-          exceptions: lines ? exceptionsFor(lines, committed) : [],
+          exceptions: lines
+            ? exceptionsFor(
+                lines,
+                committed,
+                seasonStartYear === first && history.isRepeater,
+              )
+            : [],
         };
       }),
+      taxHistory: this.taxHistoryCard(history, capBySeason.get(first), {
+        committed:
+          (payrollBySeason.get(first) ?? 0) +
+          (deadBySeason.get(first) ?? 0) +
+          (holdsBySeason.get(first) ?? 0),
+      }),
+    };
+  }
+
+  /**
+   * V5 — the owner's read-only Tax History card: the four pills, the status,
+   * and what is blocked right now. Restrictions apply only while the team is
+   * over the tax line, so they are worked out from today's payroll.
+   */
+  private taxHistoryCard(
+    history: TeamTaxHistory,
+    cap: EffectiveCap | undefined,
+    { committed }: { committed: number },
+  ) {
+    const restrictions = cap
+      ? repeaterRestrictions(history.isRepeater, committed, cap)
+      : { active: false, overBy: 0, items: [] };
+    return {
+      pills: history.pills,
+      overCount: history.overCount,
+      isRepeater: history.isRepeater,
+      oneSeasonAway: history.oneSeasonAway,
+      restrictions,
+      // The trade exceptions card marks each one in place.
+      tradeExceptionsBlocked: restrictions.active,
     };
   }
 

@@ -96,7 +96,9 @@ export class NewsPublisher {
           type:
             type === NewsItemType.trade || type === NewsItemType.veto
               ? NotificationType.tradeProposal
-              : NotificationType.freeAgency,
+              : type === NewsItemType.taxHistory
+                ? NotificationType.announcement
+                : NotificationType.freeAgency,
           title: '🚨 BREAKING NEWS',
           detail: headline,
           leagueId,
@@ -244,6 +246,43 @@ export class NewsPublisher {
           },
         ],
         summary: input.summary ?? null,
+        status: null,
+      },
+    });
+  }
+
+  /**
+   * V5 — a Repeat Taxpayer pill a commissioner changed after the import
+   * deadline. Every one is posted, so each owner can see who changed what.
+   */
+  async publishTaxHistoryOverride(
+    tx: Prisma.TransactionClient,
+    input: {
+      leagueId: number;
+      /** The first override row of this save, which keys the post. */
+      overrideId: number;
+      team: { teamId: number; name: string; abbr: string; logo: string | null };
+      /** "22-23: Under → Over tax · 24-25: Over tax → Under". */
+      summary: string;
+    },
+  ) {
+    await this.write(tx, {
+      leagueId: input.leagueId,
+      type: NewsItemType.taxHistory,
+      sourceType: NewsItemSource.taxHistoryOverride,
+      sourceId: input.overrideId,
+      payload: {
+        teams: [
+          {
+            ...input.team,
+            players: [],
+            picks: [],
+            capBefore: null,
+            capAfter: null,
+            capSpaceAfter: null,
+          },
+        ],
+        summary: input.summary,
         status: null,
       },
     });

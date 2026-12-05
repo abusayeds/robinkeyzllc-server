@@ -1,18 +1,16 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
-import {
-  LeagueContentType,
-  Prisma,
-  type Management,
-} from '@prisma/client';
+import { Injectable } from '@nestjs/common';
+import { LeagueContentType, Prisma, type Management } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
-import { AppError } from '../../common/errors/appError';
 import { QueryBuilder } from '../../builder/queryBuilder';
 import { crateManagementDto, ManagementType } from './dto/management.dto';
 import { TLeagueContentEntry } from './management.types';
 
-// Only these three have a platform-wide counterpart to inherit from. Help is
-// league specific, so a league that has not written it has nothing to show.
+// Every page has a platform-wide counterpart the Super Admin writes. A league
+// shows its own text if it has written one, and the AVORA default otherwise.
+// Help joined the other three in V5, when the client asked that the Super
+// Admin be able to enter all four.
 const PLATFORM_FALLBACK: Partial<Record<LeagueContentType, ManagementType>> = {
+  [LeagueContentType.help]: 'help',
   [LeagueContentType.about]: 'about',
   [LeagueContentType.terms]: 'terms',
   [LeagueContentType.privacy]: 'privacy',
@@ -40,12 +38,8 @@ export class managementService {
       const result = await this.prisma.management.findUnique({
         where: { type: type as ManagementType },
       });
-      if (!result) {
-        throw new AppError(
-          HttpStatus.NOT_FOUND,
-          `No ${type} description found.`,
-        );
-      }
+      // A page nobody has written yet is empty rather than missing: the Super
+      // Admin's editor opens on it to write the first version.
       return result;
     }
 

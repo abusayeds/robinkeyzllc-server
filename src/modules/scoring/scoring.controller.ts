@@ -11,6 +11,7 @@ import {
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
+import { CurrentLeague } from '../../common/decorators/current-league.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { LeagueAuth } from '../../common/decorators/league-auth.decorator';
 import { sendResponse } from '../../utils/sendResponse';
@@ -51,11 +52,13 @@ export class StandingsController {
    * risk the two disagreeing.
    */
   /**
-   * An owner enters their own record.
+   * An owner enters their own record, or the commissioner enters anyone's.
    *
    * AVORA does not score games, so a league brings its results in from
-   * wherever it actually plays. The whole table comes back, because one
-   * record changing reorders everybody.
+   * wherever it actually plays. V5: the commissioner can set every team's
+   * record too, for an owner who forgets and a team with no owner at all.
+   * The whole table comes back, because one record changing reorders
+   * everybody.
    */
   @Patch('teams/:teamId/record')
   @LeagueAuth()
@@ -64,6 +67,7 @@ export class StandingsController {
     @Param('leagueId', ParseIntPipe) leagueId: number,
     @Param('teamId', ParseIntPipe) teamId: number,
     @CurrentUser('id') userId: number,
+    @CurrentLeague('canManageLeague') canManageLeague: boolean,
     @Body() payload: SetTeamRecordDto,
   ) {
     const standings = await this.standingsService.setRecord(
@@ -71,6 +75,7 @@ export class StandingsController {
       teamId,
       userId,
       payload,
+      canManageLeague,
     );
 
     sendResponse(res, {

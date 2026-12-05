@@ -17,11 +17,8 @@ export const CAP_YEAR_2026 = {
   luxuryTax: 200_428_000,
   firstApron: 209_015_000,
   secondApron: 221_686_000,
-  // The rule book prints "Entered yearly" without a figure for 2026-27. The
-  // cap sheet needs one for Rule 10.12, so this is the NBA's published
-  // average and is flagged in the notes as the one number here that did not
-  // come from the client.
-  averagePlayerSalary: 12_800_000,
+  // V5: no average player salary here any more. Each league works out its
+  // own from its own contracts.
 } as const;
 
 /** Rule 10.11 — minimum salary as a percentage of the cap, by years of service. */

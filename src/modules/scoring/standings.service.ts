@@ -1,10 +1,5 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import {
-  Conference,
-  LeagueRole,
-  PlayoffRound,
-  WeekPhase,
-} from '@prisma/client';
+import { Conference, PlayoffRound, WeekPhase } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
@@ -97,8 +92,14 @@ export class StandingsService {
     teamId: number,
     userId: number,
     record: { wins: number; losses: number; ties: number },
+    /**
+     * From the league guard: commissioner, co-commissioner, or a Super Admin
+     * standing inside the league. Read from the guard rather than looked up
+     * again so the three are judged the same way everywhere.
+     */
+    canManageLeague: boolean,
   ) {
-    const [team, holder, membership] = await Promise.all([
+    const [team, holder] = await Promise.all([
       this.prisma.team.findFirst({
         where: { id: teamId, leagueId },
         select: { id: true },
@@ -107,21 +108,13 @@ export class StandingsService {
         where: { leagueId, teamId, userId },
         select: { teamId: true },
       }),
-      this.prisma.leagueMember.findFirst({
-        where: { leagueId, userId },
-        select: { role: true },
-      }),
     ]);
 
     if (!team) {
       throw new AppError(HttpStatus.NOT_FOUND, 'Team not found in this league');
     }
 
-    const runsLeague =
-      membership?.role === LeagueRole.commissioner ||
-      membership?.role === LeagueRole.coCommissioner;
-
-    if (!holder && !runsLeague) {
+    if (!holder && !canManageLeague) {
       throw new AppError(
         HttpStatus.FORBIDDEN,
         'Only the team holder, or a commissioner, can set that record.',

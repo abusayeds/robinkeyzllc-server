@@ -1,7 +1,12 @@
 import { Type } from 'class-transformer';
 import { IsInt, Min } from 'class-validator';
 
-/** Rule 2.3 — the five figures the Super Admin enters each league year. */
+/**
+ * Rule 2.3 — the figures the Super Admin enters each league year.
+ *
+ * V5: the average player salary is no longer one of them. Each league works
+ * out its own from its own contracts (AverageSalaryService).
+ */
 export class CapYearDto {
   @Type(() => Number)
   @IsInt()
@@ -22,9 +27,4 @@ export class CapYearDto {
   @IsInt()
   @Min(1)
   secondApron!: number;
-
-  @Type(() => Number)
-  @IsInt()
-  @Min(0)
-  averagePlayerSalary!: number;
 }

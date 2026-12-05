@@ -39,6 +39,8 @@ model Team {
   tradeExceptions   TradeException[]
   tradeBlockEntries TradeBlockEntry[]
   recordEntries     TeamRecordEntry[]
+  taxSeasons        TeamTaxSeason[]
+  taxOverrides      TaxHistoryOverride[]
 
   draftOrderSlots  DraftOrderSlot[]
   draftPicksOrigin DraftPick[]       @relation("draftPicksOriginal")

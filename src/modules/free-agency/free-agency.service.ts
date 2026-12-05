@@ -16,6 +16,7 @@ import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
+import { TaxHistoryService } from '../cap/tax-history.service';
 import { TIER_LABEL, tierFor, toolsFor } from '../cap/cap.tiers';
 import {
   PlayerStatsService,
@@ -169,6 +170,7 @@ export class FreeAgencyService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly capService: CapService,
+    private readonly taxHistory: TaxHistoryService,
     private readonly news: NewsPublisher,
     private readonly playerStats: PlayerStatsService,
   ) {}
@@ -841,7 +843,14 @@ export class FreeAgencyService {
     // Rule 3.4 — every line is read against where the team lands, which on
     // this screen is where it stands before it offers anything.
     const tier = tierFor(committed, effective);
-    const tools = toolsFor(tier, false);
+    // V5 — a Repeat Taxpayer over the tax line loses every MLE and the
+    // Bi-Annual while it stays over.
+    const history = await this.taxHistory.forTeam(
+      leagueId,
+      teamId,
+      league.seasonStartYear,
+    );
+    const tools = toolsFor(tier, history.isRepeater);
 
     return {
       // Article 2 — the league year's own figure. `LeagueSettings.salaryCap`

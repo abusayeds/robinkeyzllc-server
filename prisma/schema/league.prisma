@@ -36,6 +36,9 @@ model League {
   drafts            LeagueDraft[]
   draftPicks        DraftPick[]
   hardCaps          TeamHardCap[]
+  averageSalaries   LeagueAverageSalary[]
+  taxSeasons        TeamTaxSeason[]
+  taxOverrides      TaxHistoryOverride[]
   scheduleWeeks     ScheduleWeek[]
   matchups          Matchup[]
 

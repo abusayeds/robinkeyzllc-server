@@ -1,7 +1,9 @@
 import { Global, Module } from '@nestjs/common';
 import { CapController, LeagueCapController } from './cap.controller';
 import { CapService } from './cap.service';
+import { AverageSalaryService } from './average-salary.service';
 import { HardCapService } from './hard-cap.service';
+import { TaxHistoryService } from './tax-history.service';
 
 // Global: tiers, thresholds and matching bands are read by trades, salaries,
 // free agency, rosters and the overview. Importing it into six modules would
@@ -9,7 +11,17 @@ import { HardCapService } from './hard-cap.service';
 @Global()
 @Module({
   controllers: [CapController, LeagueCapController],
-  providers: [CapService, HardCapService],
-  exports: [CapService, HardCapService],
+  providers: [
+    CapService,
+    HardCapService,
+    AverageSalaryService,
+    TaxHistoryService,
+  ],
+  exports: [
+    CapService,
+    HardCapService,
+    AverageSalaryService,
+    TaxHistoryService,
+  ],
 })
 export class CapModule {}

@@ -288,9 +288,13 @@ export class OverviewService {
           withPayroll.length > 0
             ? Math.round(totalPayroll / withPayroll.length)
             : null,
+        // V5 — the league's own Average Player Salary: total league salaries
+        // ÷ (teams × 13.2), never ÷ the number of players, which is the
+        // "common mistake" the client warned would undercut every limit
+        // read against it.
         averagePlayerSalary:
-          contractedPlayers > 0
-            ? Math.round(totalPayroll / contractedPlayers)
+          effective.averagePlayerSalary > 0
+            ? effective.averagePlayerSalary
             : null,
         highest: ranked[0] ?? null,
         lowest: ranked.length > 1 ? ranked[ranked.length - 1] : null,

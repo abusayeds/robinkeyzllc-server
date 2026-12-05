@@ -1,0 +1,52 @@
+// V5 — Repeat Taxpayer tracking.
+
+// One pill: where one team stood on one season's Tax Day.
+//
+// Avora writes these at each trade deadline. A commissioner (or the Super
+// Admin) writes them for an import league's earlier seasons, or to correct
+// one. A team is a Repeat Taxpayer for a league year when 3 or more of the
+// previous 4 pills are over the tax.
+model TeamTaxSeason {
+  id              Int @id @default(autoincrement())
+  leagueId        Int
+  teamId          Int
+  seasonStartYear Int
+
+  status TaxSeasonStatus
+  source TaxSeasonSource
+
+  // Team Salary on Tax Day, when Avora recorded it. Null for a pill a
+  // commissioner entered, which has no payroll behind it.
+  teamSalary Int?
+
+  updatedById Int?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([teamId, seasonStartYear])
+  @@index([leagueId, seasonStartYear])
+}
+
+// Every pill changed after the import deadline, kept so the change can be
+// shown in the league activity log and traced later.
+model TaxHistoryOverride {
+  id              Int @id @default(autoincrement())
+  leagueId        Int
+  teamId          Int
+  seasonStartYear Int
+
+  // Null when the season had no pill before or has none after.
+  fromStatus TaxSeasonStatus?
+  toStatus   TaxSeasonStatus?
+
+  changedById Int
+  createdAt   DateTime @default(now())
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@index([leagueId, createdAt])
+}

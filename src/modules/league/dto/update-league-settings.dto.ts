@@ -8,6 +8,7 @@ import {
   IsBoolean,
   IsEnum,
   IsInt,
+  IsISO8601,
   IsNumber,
   IsOptional,
   Max,
@@ -58,6 +59,15 @@ export class UpdateLeagueSettingsDto {
   @IsOptional()
   @IsBoolean()
   commissionerTradeApproval?: boolean;
+
+  /**
+   * V5 — the commissioner's import deadline, as an ISO date. Until it passes
+   * the Repeat Taxpayer history is setup data; after it, a change is an
+   * override posted to the league activity log. Null clears it.
+   */
+  @IsOptional()
+  @IsISO8601()
+  importDeadline?: string | null;
 
   /**
    * How much the cap is assumed to grow each league year nobody has entered

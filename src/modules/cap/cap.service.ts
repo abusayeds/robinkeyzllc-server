@@ -1,6 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
+import { AverageSalaryService } from './average-salary.service';
 
 /**
  * What a league's figures actually are for one league year.
@@ -79,7 +80,10 @@ const PROJECTION_LOOKBACK_YEARS = 10;
 
 @Injectable()
 export class CapService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly averageSalary: AverageSalaryService,
+  ) {}
 
   /**
    * Resolves one league's figures for one league year.
@@ -92,7 +96,7 @@ export class CapService {
     leagueId: number,
     seasonStartYear: number,
   ): Promise<EffectiveCap> {
-    const [settings, year, rules] = await Promise.all([
+    const [settings, year, rules, average] = await Promise.all([
       this.prisma.leagueSettings.findUnique({
         where: { leagueId },
         select: {
@@ -107,6 +111,8 @@ export class CapService {
       }),
       this.prisma.capYear.findUnique({ where: { seasonStartYear } }),
       this.ruleSet(),
+      // V5 — the league's own figure, not a Super Admin one.
+      this.averageSalary.forLeague(leagueId, seasonStartYear),
     ]);
 
     // A league year nobody has entered is grown forward from the most recent
@@ -155,7 +161,8 @@ export class CapService {
       luxuryTax,
       firstApron,
       secondApron,
-      averagePlayerSalary: figures?.averagePlayerSalary ?? 0,
+      // The estimated average: the one the rules use during the season.
+      averagePlayerSalary: average.estimatedAverage,
 
       salaryFloor: Math.round(pct(salaryCap, rules.salaryFloorPct)),
       maxSalary0to6: Math.round(pct(salaryCap, rules.maxSalary0to6Pct)),
@@ -198,9 +205,8 @@ export class CapService {
    *
    * Every line rises by the same rate, so the tax line and both aprons keep
    * their distance from the cap instead of drifting apart season by season.
-   * The average player salary is grown too, because Rule 9.4's cap holds are
-   * a percentage of it and a hold measured against a stale average would be
-   * wrong in exactly the seasons this is drawn for.
+   * (The average player salary is the league's own now and projects itself
+   * at 104.5% — see AverageSalaryService.)
    *
    * Nothing is written: a projection is an answer to a question about a
    * season, not a decision about it, and the Super Admin's own figures must
@@ -228,7 +234,6 @@ export class CapService {
       luxuryTax: grown(base.luxuryTax),
       firstApron: grown(base.firstApron),
       secondApron: grown(base.secondApron),
-      averagePlayerSalary: grown(base.averagePlayerSalary),
     };
   }
 

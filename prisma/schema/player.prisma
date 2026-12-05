@@ -87,17 +87,17 @@ model Player {
   updatedAt DateTime  @updatedAt
   syncedAt  DateTime?
 
-  nbaTeam       NbaTeam?         @relation(fields: [nbaTeamId], references: [id], onDelete: SetNull)
-  aliases       PlayerAlias[]
-  leaguePlayers LeaguePlayer[]
-  deadMoney     DeadMoney[]
-  waivers       Waiver[]
-  importRows    ImportRow[]
-  draftSlots    DraftOrderSlot[]
-  gameStats     PlayerGameStat[]
-  seasonAverages  PlayerSeasonAverage[]
-  contractRefs    PlayerContractReference[]
-  injury        PlayerInjury?
+  nbaTeam        NbaTeam?                  @relation(fields: [nbaTeamId], references: [id], onDelete: SetNull)
+  aliases        PlayerAlias[]
+  leaguePlayers  LeaguePlayer[]
+  deadMoney      DeadMoney[]
+  waivers        Waiver[]
+  importRows     ImportRow[]
+  draftSlots     DraftOrderSlot[]
+  gameStats      PlayerGameStat[]
+  seasonAverages PlayerSeasonAverage[]
+  contractRefs   PlayerContractReference[]
+  injury         PlayerInjury?
 
   @@index([nameNormalized])
   // Declared here, not only in SQL: without it Prisma treats the trigram index

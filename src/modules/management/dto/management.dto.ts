@@ -1,5 +1,8 @@
 import { IsIn, IsNotEmpty, IsString } from 'class-validator';
 export const MANAGEMENT_TYPES = {
+  // V5: the Super Admin enters all four pages, Help & Support included, as
+  // the AVORA default every league shows until it writes its own.
+  HELP: 'help',
   ABOUT: 'about',
   TERMS: 'terms',
   PRIVACY: 'privacy',

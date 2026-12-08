@@ -38,11 +38,19 @@ export const TIER_LABEL: Record<Tier, string> = {
  * transaction, so callers pass the figure they will end up at, not the one
  * they start from.
  */
-export function tierFor(teamSalary: number, cap: EffectiveCap): Tier {
+export function tierFor(
+  teamSalary: number,
+  cap: EffectiveCap,
+  capHolds = 0,
+): Tier {
   if (!cap.isSet) return TIER.capNotSet;
-  if (teamSalary > cap.secondApron) return TIER.secondApron;
-  if (teamSalary > cap.firstApron) return TIER.firstApron;
-  if (teamSalary > cap.luxuryTax) return TIER.luxuryTax;
+  // V6 — cap holds count toward cap room only, never the luxury tax or the
+  // aprons. `teamSalary` includes them, so they come off for those three
+  // lines and stay on for the cap itself.
+  const taxSalary = teamSalary - capHolds;
+  if (taxSalary > cap.secondApron) return TIER.secondApron;
+  if (taxSalary > cap.firstApron) return TIER.firstApron;
+  if (taxSalary > cap.luxuryTax) return TIER.luxuryTax;
   if (teamSalary > cap.salaryCap) return TIER.overCap;
   return TIER.belowCap;
 }

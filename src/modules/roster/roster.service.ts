@@ -9,6 +9,7 @@ import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
+import { CapHoldService } from '../cap/cap-hold.service';
 
 const ROSTER_SELECT = {
   id: true,
@@ -64,7 +65,24 @@ export class RosterService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly capService: CapService,
+    private readonly capHolds: CapHoldService,
   ) {}
+
+  /**
+   * V6 — renounce a free agent whose rights this team holds: his cap hold
+   * comes off and the team loses his Bird rights. Its owner or a
+   * commissioner.
+   */
+  async renounce(
+    leagueId: number,
+    teamId: number,
+    leaguePlayerId: number,
+    userId: number,
+  ) {
+    await this.assertMayManage(leagueId, teamId, userId);
+    await this.capHolds.renounce(leagueId, teamId, leaguePlayerId);
+    return this.team(leagueId, teamId);
+  }
 
   /**
    * Every team's roster, measured against the league's own roster rules.
@@ -260,8 +278,18 @@ export class RosterService {
           id: true,
           amount: true,
           isQualifyingOffer: true,
+          rule: true,
+          basis: true,
+          previousSalary: true,
+          percent: true,
+          limit: true,
+          reSignCeiling: true,
           leaguePlayer: {
-            select: { player: { select: { id: true, name: true } } },
+            select: {
+              id: true,
+              birdYears: true,
+              player: { select: { id: true, name: true } },
+            },
           },
         },
       }),
@@ -277,6 +305,9 @@ export class RosterService {
     const holdTotal = holds.reduce((total, row) => total + row.amount, 0);
     const salaryCap = effective.salaryCap;
     const committed = payroll + deadTotal + holdTotal;
+    // V6 — cap holds count toward cap room only; the tax and aprons read the
+    // books without them.
+    const taxSalary = payroll + deadTotal;
 
     return {
       seasonStartYear,
@@ -306,6 +337,7 @@ export class RosterService {
         deadMoney: deadTotal,
         capHolds: holdTotal,
         committed,
+        taxSalary,
         capSpace: salaryCap > 0 ? salaryCap - committed : null,
       },
       deadMoneyRows: dead.map((row) => ({
@@ -319,10 +351,19 @@ export class RosterService {
       })),
       capHoldRows: holds.map((row) => ({
         id: row.id,
+        leaguePlayerId: row.leaguePlayer.id,
         playerId: row.leaguePlayer.player.id,
         name: row.leaguePlayer.player.name,
         amount: row.amount,
         isQualifyingOffer: row.isQualifyingOffer,
+        // V6 — which rule set the amount, and the line that explains it.
+        rule: row.rule,
+        basis: row.basis,
+        previousSalary: row.previousSalary,
+        percent: row.percent,
+        limit: row.limit,
+        reSignCeiling: row.reSignCeiling,
+        birdYears: row.leaguePlayer.birdYears,
       })),
       players,
     };

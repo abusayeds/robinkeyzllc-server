@@ -11,6 +11,7 @@ import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
+import { CapHoldService } from '../cap/cap-hold.service';
 import { tierFor, toolsFor, TIER, TIER_LABEL } from '../cap/cap.tiers';
 import type { EffectiveCap } from '../cap/cap.service';
 import { repeaterRestrictions, taxWindow } from '../cap/tax-history.rules';
@@ -46,8 +47,12 @@ function exceptionsFor(
   cap: EffectiveCap,
   committed: number,
   isRepeatTaxpayer = false,
+  capHolds = 0,
 ) {
-  const tools = toolsFor(tierFor(committed, cap), false);
+  const tools = toolsFor(tierFor(committed, cap, capHolds), false);
+  // V6 — cap holds count toward cap room only: the tax line reads the
+  // payroll without them.
+  const taxSalary = committed - capHolds;
 
   // V5 — a Repeat Taxpayer over the tax line can't use any mid-level
   // exception or the bi-annual. Above the second apron the apron rules
@@ -55,8 +60,8 @@ function exceptionsFor(
   const repeaterBlocks =
     isRepeatTaxpayer &&
     cap.isSet &&
-    committed > cap.luxuryTax &&
-    committed <= cap.secondApron;
+    taxSalary > cap.luxuryTax &&
+    taxSalary <= cap.secondApron;
 
   const blockable = (
     key: string,
@@ -174,6 +179,7 @@ export class SalaryService {
     private readonly prisma: PrismaService,
     private readonly capService: CapService,
     private readonly taxHistory: TaxHistoryService,
+    private readonly capHolds: CapHoldService,
   ) {}
 
   /**
@@ -361,6 +367,12 @@ export class SalaryService {
       }
     });
 
+    // V6 — Bird years and years of service both change a cap hold, so this
+    // season's calculated holds are worked out again.
+    if (input.birdYears !== undefined || input.yearsOfService !== undefined) {
+      await this.capHolds.recalculate(leagueId);
+    }
+
     return {
       leaguePlayerId: row.id,
       playerName: row.player.name,
@@ -463,8 +475,18 @@ export class SalaryService {
           teamId: true,
           amount: true,
           isQualifyingOffer: true,
+          rule: true,
+          basis: true,
+          previousSalary: true,
+          percent: true,
+          limit: true,
+          reSignCeiling: true,
           leaguePlayer: {
-            select: { id: true, player: { select: { id: true, name: true } } },
+            select: {
+              id: true,
+              birdYears: true,
+              player: { select: { id: true, name: true } },
+            },
           },
         },
       }),
@@ -524,11 +546,17 @@ export class SalaryService {
           // Null, not a negative number, when no cap has been entered: there
           // is nothing to have room under.
           capSpace: salaryCap > 0 ? salaryCap - totalCommitted : null,
-          tier: tierFor(totalCommitted, effective),
-          tierLabel: TIER_LABEL[tierFor(totalCommitted, effective)],
+          tier: tierFor(totalCommitted, effective, capHoldTotal),
+          tierLabel:
+            TIER_LABEL[tierFor(totalCommitted, effective, capHoldTotal)],
+          // V6 — what the luxury tax and the aprons read: everything but
+          // the cap holds.
+          taxSalary: totalCommitted - capHoldTotal,
           // Rule 3.5 — the floor is tracked and displayed, and carries no
           // penalty in Version 1. It is information, not a breach.
-          belowFloor: salaryCap > 0 && totalCommitted < effective.salaryFloor,
+          belowFloor:
+            salaryCap > 0 &&
+            totalCommitted - capHoldTotal < effective.salaryFloor,
           contractCount: teamContracts.length,
           contracts: teamContracts,
           deadMoneyRows: teamDead.map((row) => ({
@@ -542,10 +570,19 @@ export class SalaryService {
           })),
           capHoldRows: teamHolds.map((row) => ({
             id: row.id,
+            leaguePlayerId: row.leaguePlayer.id,
             playerId: row.leaguePlayer.player.id,
             name: row.leaguePlayer.player.name,
             amount: row.amount,
             isQualifyingOffer: row.isQualifyingOffer,
+            // V6 — which rule set the amount, and the line that explains it.
+            rule: row.rule,
+            basis: row.basis,
+            previousSalary: row.previousSalary,
+            percent: row.percent,
+            limit: row.limit,
+            reSignCeiling: row.reSignCeiling,
+            birdYears: row.leaguePlayer.birdYears,
           })),
         };
       }),
@@ -737,6 +774,11 @@ export class SalaryService {
         // figures at all, which the page shows as a dash.
         const under = (line: number) =>
           seasonCap > 0 ? line - committed : null;
+        // V6 — cap holds count toward cap room only. The tax line and the
+        // aprons are measured without them.
+        const taxSalary = committed - capHolds;
+        const underTax = (line: number) =>
+          seasonCap > 0 ? line - taxSalary : null;
 
         return {
           seasonStartYear,
@@ -750,11 +792,12 @@ export class SalaryService {
           // this payroll sits rather than only whether it is over the cap.
           salaryFloor: lines?.salaryFloor ?? 0,
           luxuryTax: lines?.luxuryTax ?? 0,
-          luxuryTaxRoom: under(lines?.luxuryTax ?? 0),
+          taxSalary,
+          luxuryTaxRoom: underTax(lines?.luxuryTax ?? 0),
           firstApron: lines?.firstApron ?? 0,
-          firstApronRoom: under(lines?.firstApron ?? 0),
+          firstApronRoom: underTax(lines?.firstApron ?? 0),
           secondApron: lines?.secondApron ?? 0,
-          secondApronRoom: under(lines?.secondApron ?? 0),
+          secondApronRoom: underTax(lines?.secondApron ?? 0),
           // True when these figures were grown forward rather than entered.
           capIsProjected: lines?.isProjected ?? false,
           guaranteed: guaranteedBySeason.get(seasonStartYear) ?? 0,
@@ -773,15 +816,16 @@ export class SalaryService {
                 lines,
                 committed,
                 seasonStartYear === first && history.isRepeater,
+                capHolds,
               )
             : [],
         };
       }),
+      // V6 — the repeater rules turn on the tax line, which cap holds do
+      // not count toward.
       taxHistory: this.taxHistoryCard(history, capBySeason.get(first), {
         committed:
-          (payrollBySeason.get(first) ?? 0) +
-          (deadBySeason.get(first) ?? 0) +
-          (holdsBySeason.get(first) ?? 0),
+          (payrollBySeason.get(first) ?? 0) + (deadBySeason.get(first) ?? 0),
       }),
     };
   }

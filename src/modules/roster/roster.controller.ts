@@ -118,6 +118,32 @@ export class RosterController {
     });
   }
 
+  // V6 — renounce a free agent's rights: his cap hold comes off and the team
+  // loses his Bird rights. Its owner, or a commissioner.
+  @Post(':teamId/players/:leaguePlayerId/renounce')
+  @LeagueAuth()
+  async renounce(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+    @Param('teamId', ParseIntPipe) teamId: number,
+    @Param('leaguePlayerId', ParseIntPipe) leaguePlayerId: number,
+    @CurrentUser('id') userId: number,
+  ) {
+    const data = await this.rosterService.renounce(
+      leagueId,
+      teamId,
+      leaguePlayerId,
+      userId,
+    );
+
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: 'Rights renounced successfully',
+      data,
+    });
+  }
+
   // Same permission question as the slot route, and for the same reason: its
   // owner, or a commissioner.
   @Post(':teamId/players/:leaguePlayerId/waive')

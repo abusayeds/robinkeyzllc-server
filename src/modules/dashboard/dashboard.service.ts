@@ -231,13 +231,16 @@ export class DashboardService {
     const dead = deadMoney._sum.amount ?? 0;
     const holds = capHolds._sum.amount ?? 0;
     const teamSalary = payroll + dead + holds;
+    // V6 — cap holds count toward cap room only. The tax line, the aprons
+    // (and so the hard cap) and the salary floor read the books without them.
+    const taxSalary = payroll + dead;
 
-    const tier = tierFor(teamSalary, cap);
+    const tier = tierFor(teamSalary, cap, holds);
     const hardCap = await this.hardCapService.statusFor(
       leagueId,
       teamId,
       seasonStartYear,
-      teamSalary,
+      taxSalary,
     );
 
     const rostered = roster.filter(
@@ -297,14 +300,15 @@ export class DashboardService {
         deadMoney: dead,
         capHolds: holds,
         teamSalary,
+        taxSalary,
         capSpace: cap.isSet ? cap.salaryCap - teamSalary : null,
         tier,
         tierLabel: TIER_LABEL[tier],
         /** Rule 3.5 — tracked and shown, with no penalty in Version 1. */
-        belowFloor: cap.isSet && teamSalary < cap.salaryFloor,
+        belowFloor: cap.isSet && taxSalary < cap.salaryFloor,
         floorShortfall:
-          cap.isSet && teamSalary < cap.salaryFloor
-            ? cap.salaryFloor - teamSalary
+          cap.isSet && taxSalary < cap.salaryFloor
+            ? cap.salaryFloor - taxSalary
             : 0,
       },
       /** Rule 4.7 — null `apron` means no ceiling applies, which is most teams. */
@@ -327,10 +331,10 @@ export class DashboardService {
         ownOffers,
         exceptions,
         hardCap,
-        belowFloor: cap.isSet && teamSalary < cap.salaryFloor,
+        belowFloor: cap.isSet && taxSalary < cap.salaryFloor,
         floorShortfall:
-          cap.isSet && teamSalary < cap.salaryFloor
-            ? cap.salaryFloor - teamSalary
+          cap.isSet && taxSalary < cap.salaryFloor
+            ? cap.salaryFloor - taxSalary
             : 0,
         belowMinimum: minRosterSize > 0 && rosterForMinimum < minRosterSize,
         openSpots: Math.max(0, minRosterSize - rosterForMinimum),

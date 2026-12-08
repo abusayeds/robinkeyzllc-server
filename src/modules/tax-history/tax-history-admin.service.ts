@@ -233,7 +233,7 @@ export class TaxHistoryAdminService {
     const pending = teams.filter((team) => !already.has(team.id));
     if (pending.length === 0) return { recorded: 0, charged: 0 };
 
-    const [years, dead, holds, history] = await Promise.all([
+    const [years, dead, history] = await Promise.all([
       this.prisma.contractYear.findMany({
         where: { seasonStartYear, contract: { leagueId, isActive: true } },
         select: { capHit: true, contract: { select: { teamId: true } } },
@@ -243,23 +243,17 @@ export class TaxHistoryAdminService {
         where: { leagueId, seasonStartYear },
         _sum: { amount: true },
       }),
-      this.prisma.capHold.groupBy({
-        by: ['teamId'],
-        where: { leagueId, seasonStartYear },
-        _sum: { amount: true },
-      }),
       // The four seasons before this one, for the repeater charge.
       this.history.forLeague(leagueId, seasonStartYear),
     ]);
 
-    // Team Salary is everything committed this year: contracts, dead money
-    // and cap holds (Article 1).
+    // Tax Day reads the luxury tax and the aprons, so this is contracts and
+    // dead money only. V6 — cap holds count toward cap room, never the tax.
     const salary = new Map<number, number>();
     const add = (teamId: number, amount: number) =>
       salary.set(teamId, (salary.get(teamId) ?? 0) + amount);
     for (const year of years) add(year.contract.teamId, year.capHit);
     for (const row of dead) add(row.teamId, row._sum.amount ?? 0);
-    for (const row of holds) add(row.teamId, row._sum.amount ?? 0);
 
     let charged = 0;
     await this.prisma.$transaction(async (tx) => {

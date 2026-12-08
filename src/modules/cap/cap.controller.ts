@@ -5,13 +5,14 @@ import {
   HttpStatus,
   Param,
   ParseIntPipe,
+  Post,
   Put,
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { Auth } from '../../common/decorators/auth.decorator';
 import { LeagueAuth } from '../../common/decorators/league-auth.decorator';
-import { role } from '../../utils/role';
+import { leagueRole, role } from '../../utils/role';
 import { parseSeasonLabel } from '../../utils/season';
 import { sendResponse } from '../../utils/sendResponse';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -21,6 +22,7 @@ import { ContractReferenceDto } from './dto/contract-reference.dto';
 import { CapService } from './cap.service';
 import { HardCapService } from './hard-cap.service';
 import { AverageSalaryService } from './average-salary.service';
+import { CapHoldService } from './cap-hold.service';
 
 // Article 2 — the global figures belong to the platform, so editing them is a
 // Super Admin route. A league reads its own effective figures separately.
@@ -155,8 +157,96 @@ export class LeagueCapController {
     private readonly capService: CapService,
     private readonly hardCapService: HardCapService,
     private readonly averageSalaryService: AverageSalaryService,
+    private readonly capHoldService: CapHoldService,
     private readonly prisma: PrismaService,
   ) {}
+
+  /**
+   * V6 (client notes page 6) — the minimum salary scale at this league's
+   * cap: each step is a percentage of the cap, rounded to the nearest dollar,
+   * so it grows with the cap and works for custom-cap leagues. Shown on the
+   * Salary Cap Settings page with the maximums and the cap hold rules.
+   */
+  @Get('minimum-scale')
+  @LeagueAuth()
+  async minimumScale(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+  ) {
+    const seasonStartYear = await this.seasonOf(leagueId);
+    const [cap, steps, hold, rules] = await Promise.all([
+      this.capService.forLeague(leagueId, seasonStartYear),
+      this.prisma.minimumSalaryStep.findMany({
+        orderBy: { yearsOfService: 'asc' },
+      }),
+      this.capHoldService.contextFor(leagueId, seasonStartYear),
+      this.capService.ruleSet(),
+    ]);
+
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: 'Minimum salary scale retrieved successfully',
+      data: {
+        seasonStartYear,
+        salaryCap: cap.salaryCap,
+        steps: steps.map((step) => ({
+          yearsOfService: step.yearsOfService,
+          // The last step is "10 or more".
+          isOrMore:
+            step.yearsOfService === steps[steps.length - 1].yearsOfService,
+          percentOfCap: step.percentOfCap,
+          amount: Math.round((cap.salaryCap * step.percentOfCap) / 100),
+        })),
+        maximums: [
+          {
+            years: '0-6',
+            percentOfCap: rules.maxSalary0to6Pct,
+            amount: cap.maxSalary0to6,
+          },
+          {
+            years: '7-9',
+            percentOfCap: rules.maxSalary7to9Pct,
+            amount: cap.maxSalary7to9,
+          },
+          {
+            years: '10+',
+            percentOfCap: rules.maxSalary10PlusPct,
+            amount: cap.maxSalary10Plus,
+          },
+        ],
+        capHolds: {
+          leagueAverage: hold.leagueAverage,
+          percents: hold.percents,
+        },
+      },
+    });
+  }
+
+  /**
+   * V6 — works every calculated cap hold for this league year out again, for
+   * a commissioner who has corrected a salary or a player's Bird years.
+   * Holds typed on the import are kept as they are.
+   */
+  @Post('holds/recalculate')
+  @LeagueAuth(leagueRole.commissioner, leagueRole.coCommissioner)
+  async recalculateHolds(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+  ) {
+    const seasonStartYear = await this.seasonOf(leagueId);
+    const data = await this.capHoldService.recalculate(
+      leagueId,
+      seasonStartYear,
+    );
+
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: `${data.updated} cap hold(s) recalculated`,
+      data,
+    });
+  }
 
   /** The league year this league is in, the way every cap route reads it. */
   private async seasonOf(leagueId: number) {
@@ -210,11 +300,11 @@ export class LeagueCapController {
       orderBy: { name: 'asc' },
     });
 
-    // Team Salary is everything committed this year: contracts, dead money
-    // and cap holds (Article 1).
+    // A hard cap is an apron, and V6 says cap holds never count toward the
+    // aprons, so this is contracts and dead money only.
     const data = await Promise.all(
       teams.map(async (team) => {
-        const [years, dead, holds] = await Promise.all([
+        const [years, dead] = await Promise.all([
           this.prisma.contractYear.aggregate({
             where: {
               seasonStartYear,
@@ -226,16 +316,9 @@ export class LeagueCapController {
             where: { leagueId, teamId: team.id, seasonStartYear },
             _sum: { amount: true },
           }),
-          this.prisma.capHold.aggregate({
-            where: { leagueId, teamId: team.id, seasonStartYear },
-            _sum: { amount: true },
-          }),
         ]);
 
-        const teamSalary =
-          (years._sum.capHit ?? 0) +
-          (dead._sum.amount ?? 0) +
-          (holds._sum.amount ?? 0);
+        const teamSalary = (years._sum.capHit ?? 0) + (dead._sum.amount ?? 0);
 
         const status = await this.hardCapService.statusFor(
           leagueId,

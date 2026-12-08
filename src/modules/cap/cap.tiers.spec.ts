@@ -2,6 +2,7 @@ import type { EffectiveCap } from './cap.service';
 import {
   TIER,
   maxIncomingSalary,
+  tierFor,
   toolsFor,
   tradeExceptionUse,
 } from './cap.tiers';
@@ -74,5 +75,25 @@ describe('Repeat Taxpayer restrictions (V5)', () => {
     expect(
       tradeExceptionUse(TIER.luxuryTax, true, cap, 5_000_000).allowed,
     ).toBe(false);
+  });
+});
+
+// V6 — cap holds count toward cap room only, never the tax or the aprons.
+describe('cap holds and the tiers (V6)', () => {
+  it('a hold can take a team over the cap', () => {
+    // $160M of contracts and a $10M hold: over the $164.961M cap.
+    expect(tierFor(170_000_000, cap, 10_000_000)).toBe(TIER.overCap);
+    expect(tierFor(160_000_000, cap)).toBe(TIER.belowCap);
+  });
+
+  it('a hold never takes a team into the tax', () => {
+    // $195M of contracts and a $20M hold: $215M on the books, but only
+    // $195M counts toward the $200.428M tax line.
+    expect(tierFor(215_000_000, cap, 20_000_000)).toBe(TIER.overCap);
+    expect(tierFor(215_000_000, cap)).toBe(TIER.firstApron);
+  });
+
+  it('a hold never takes a team over an apron', () => {
+    expect(tierFor(230_000_000, cap, 25_000_000)).toBe(TIER.luxuryTax);
   });
 });

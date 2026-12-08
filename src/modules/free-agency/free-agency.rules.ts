@@ -29,6 +29,11 @@ export type OfferContext = {
   hardCapThreshold: number | null;
   /** Everything the team already owes this season, before this offer. */
   committed: number;
+  /**
+   * V6 — the part of `committed` that is cap holds. They count toward cap
+   * room only, so the hard cap (an apron) is read without them.
+   */
+  capHolds: number;
   rosterCount: number;
   maxRosterSize: number;
   twoWayCount: number;
@@ -164,7 +169,7 @@ export function checkOffer(
       });
 
       if (context.hardCapEnabled && context.hardCapThreshold !== null) {
-        const after = context.committed + firstYear;
+        const after = context.committed - context.capHolds + firstYear;
         const underHardCap = after <= context.hardCapThreshold;
         checks.push({
           label: 'Stays under the hard cap',

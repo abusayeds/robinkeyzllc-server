@@ -362,3 +362,32 @@ enum DeadMoneyKind {
   waiver
   repeaterCharge
 }
+
+// V6 — which cap hold rule produced a hold's amount (Rule 10.12, client
+// notes V6 pages 3–5).
+enum CapHoldRule {
+  // A rookie-scale team option the team declined: the option amount.
+  declinedOption
+  // A Non-Bird player off a minimum contract: the veteran minimum.
+  nonBirdMinimum
+  // Bird rights, off a rookie-scale contract: 300% / 250%.
+  birdRookieScale
+  // Bird rights, any other contract: 190% / 150%.
+  bird
+  // Early Bird: 130%.
+  earlyBird
+  // Non-Bird: 120%.
+  nonBird
+  // A restricted free agent whose qualifying offer beat the formula.
+  qualifyingOffer
+  // The commissioner typed the amount on the import ("12000000 CH").
+  entered
+  // Nothing to work it out from: no previous salary on file.
+  unknown
+}
+
+// V6 — a cap hold limit that changed the formula's answer.
+enum CapHoldLimit {
+  minimum
+  maximum
+}

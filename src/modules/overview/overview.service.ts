@@ -83,7 +83,6 @@ export class OverviewService {
       leaguePlayers,
       contractYears,
       deadMoney,
-      capHolds,
       pendingOffers,
       tradesAwaitingApproval,
       upcoming,
@@ -121,11 +120,8 @@ export class OverviewService {
         where: { leagueId, seasonStartYear },
         _sum: { amount: true },
       }),
-      this.prisma.capHold.groupBy({
-        by: ['teamId'],
-        where: { leagueId, seasonStartYear },
-        _sum: { amount: true },
-      }),
+      // V6 — no cap holds here. This payroll is read against the luxury tax,
+      // the aprons and the floor, and holds count toward cap room only.
       this.prisma.freeAgencyOffer.count({
         where: { leagueId, status: FreeAgencyOfferStatus.pending },
       }),
@@ -164,12 +160,6 @@ export class OverviewService {
       payrollByTeam.set(teamId, (payrollByTeam.get(teamId) ?? 0) + year.capHit);
     }
     for (const row of deadMoney) {
-      payrollByTeam.set(
-        row.teamId,
-        (payrollByTeam.get(row.teamId) ?? 0) + (row._sum.amount ?? 0),
-      );
-    }
-    for (const row of capHolds) {
       payrollByTeam.set(
         row.teamId,
         (payrollByTeam.get(row.teamId) ?? 0) + (row._sum.amount ?? 0),

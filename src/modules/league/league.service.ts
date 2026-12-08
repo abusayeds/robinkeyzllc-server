@@ -6,6 +6,7 @@ import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
 import { HardCapService } from '../cap/hard-cap.service';
 import { AverageSalaryService } from '../cap/average-salary.service';
+import { CapHoldService } from '../cap/cap-hold.service';
 import { TaxHistoryAdminService } from '../tax-history/tax-history-admin.service';
 import { NotificationService } from '../notification/notification.service';
 import { buildDefaultCalendar, nextSeason } from './calendar.template';
@@ -35,6 +36,7 @@ export class LeagueService {
     private readonly hardCap: HardCapService,
     private readonly averageSalary: AverageSalaryService,
     private readonly taxHistory: TaxHistoryAdminService,
+    private readonly capHolds: CapHoldService,
   ) {}
   private currentSeason(now = new Date()) {
     const year = now.getFullYear();
@@ -757,9 +759,17 @@ export class LeagueService {
       ? await this.averageSalary.lockRollover(leagueId, targetYear)
       : null;
 
+    // V6 — the new league year opens with a cap hold for every player whose
+    // contract just expired and whose rights his team still holds, worked out
+    // against the average just locked.
+    const holds = targetYear
+      ? await this.capHolds.createForNewLeagueYear(leagueId, targetYear)
+      : null;
+
     return {
       season: target,
       created: rows.length,
+      capHoldsCreated: holds?.created ?? 0,
       hardCapsCleared: hardCaps.cleared,
       averagePlayerSalary: average?.estimatedAverage ?? null,
       taxDayRecorded: taxDay.recorded,

@@ -1,5 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
+  CapHoldRule,
   ContractSource,
   ContractType,
   GuaranteeType,
@@ -14,6 +15,7 @@ import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PlayerService } from '../player/player.service';
 import { AverageSalaryService } from '../cap/average-salary.service';
+import { CapHoldService } from '../cap/cap-hold.service';
 import { ParsedCell, parseSalaryCell } from './import.cells';
 import { readImportFile } from './import.csv';
 import {
@@ -46,6 +48,7 @@ export class ImportService {
     private readonly prisma: PrismaService,
     private readonly playerService: PlayerService,
     private readonly averageSalary: AverageSalaryService,
+    private readonly capHolds: CapHoldService,
   ) {}
 
   /**
@@ -388,17 +391,60 @@ export class ImportService {
 
         for (const [year, cell] of holdYears) {
           if (cell.kind !== 'capHold') continue;
+          // V6 — a two-way player carries no cap hold.
+          if (isTwoWay) continue;
+
+          // A typed "12000000 CH" is the commissioner's figure and is kept.
+          if (!cell.isQualifyingOffer && cell.amount !== null) {
+            await tx.capHold.create({
+              data: {
+                leagueId,
+                teamId: row.teamId!,
+                leaguePlayerId: leaguePlayer.id,
+                seasonStartYear: year,
+                amount: cell.amount,
+                isQualifyingOffer: false,
+                rule: CapHoldRule.entered,
+                basis: 'Entered by the commissioner',
+                offContractType: contractType,
+              },
+            });
+            continue;
+          }
+
+          // V6 — a bare "CH", or a "QO", is worked out by the cap hold rules
+          // once the league average is locked below. His previous salary is
+          // the season before on this row, or the NBA figure on file.
+          const before = cells.get(year - 1);
+          const previousSalary =
+            before?.kind === 'salary'
+              ? before.amount
+              : ((
+                  await tx.playerContractReference.findUnique({
+                    where: {
+                      playerId_seasonStartYear: {
+                        playerId: row.playerId!,
+                        seasonStartYear: year - 1,
+                      },
+                    },
+                    select: { salary: true },
+                  })
+                )?.salary ?? null);
+
           await tx.capHold.create({
             data: {
               leagueId,
               teamId: row.teamId!,
               leaguePlayerId: leaguePlayer.id,
               seasonStartYear: year,
-              // A bare CH carries no figure. Nothing calculates it yet, so it
-              // is stored at zero and shown as "to be set" rather than being
-              // invented here.
-              amount: cell.amount ?? 0,
+              amount: 0,
               isQualifyingOffer: cell.isQualifyingOffer,
+              // "4500000 QO": the offer he was made, which the hold can't go
+              // under. A bare QO is worked out from his salary.
+              qualifyingOffer: cell.isQualifyingOffer ? cell.amount : null,
+              rule: CapHoldRule.unknown,
+              previousSalary,
+              offContractType: contractType,
             },
           });
         }
@@ -426,6 +472,17 @@ export class ImportService {
     const seasonStartYear = parseSeasonLabel(league?.season ?? '');
     if (seasonStartYear) {
       await this.averageSalary.lockFirstSeason(leagueId, seasonStartYear);
+    }
+
+    // V6 — now the average is locked, fill in every bare "CH" and "QO".
+    // Before this they were saved at $0.
+    const holdSeasons = await this.prisma.capHold.findMany({
+      where: { leagueId },
+      distinct: ['seasonStartYear'],
+      select: { seasonStartYear: true },
+    });
+    for (const { seasonStartYear: season } of holdSeasons) {
+      await this.capHolds.recalculate(leagueId, season);
     }
 
     return this.getPreview(leagueId, batchId);

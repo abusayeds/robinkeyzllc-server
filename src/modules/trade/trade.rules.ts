@@ -90,6 +90,12 @@ export type TradeSide = {
   maxTwoWay: number;
   /** Everything this team owes this season, before the trade. */
   committed: number;
+  /**
+   * V6 — the part of `committed` that is cap holds. They count toward cap
+   * room only, so the tax line, the aprons and a hard cap read without them.
+   * Optional so older callers and tests that carry no holds still compile.
+   */
+  capHolds?: number;
   isRepeatTaxpayer: boolean;
   /** Article 4 — the ceiling this team already carries, if any. */
   hardCap: HardCapState | null;
@@ -373,7 +379,7 @@ export function exceptionSpend(
 ): { id: number; absorbed: number }[] {
   if (!context.salaryMatching || side.exceptions.length === 0) return [];
 
-  const tier = tierFor(committedAfter(side), context.cap);
+  const tier = tierFor(committedAfter(side), context.cap, side.capHolds);
   const { limit } = maxIncomingSalary({
     outgoing: side.outgoing,
     tierAfter: tier,
@@ -440,7 +446,11 @@ function outgoingNeededFor(
   const limitAt = (outgoing: number) =>
     maxIncomingSalary({
       outgoing,
-      tierAfter: tierFor(side.committed - outgoing + incoming, context.cap),
+      tierAfter: tierFor(
+        side.committed - outgoing + incoming,
+        context.cap,
+        side.capHolds,
+      ),
       cap: context.cap,
       capRoomBefore: context.cap.salaryCap - side.committed,
       wasBelowCapBefore: side.committed < context.cap.salaryCap,
@@ -565,8 +575,8 @@ function teamChecks(
   const base = { teamId: side.teamId, teamAbbr: side.teamAbbr };
 
   const after = committedAfter(side);
-  const tierBefore = tierFor(side.committed, cap);
-  const tier = tierFor(after, cap);
+  const tierBefore = tierFor(side.committed, cap, side.capHolds);
+  const tier = tierFor(after, cap, side.capHolds);
   const tools = toolsFor(tier, side.isRepeatTaxpayer);
 
   const roster = rosterAfter(side);
@@ -837,6 +847,8 @@ function apronChecks(
 ): TradeCheck[] {
   const checks: TradeCheck[] = [];
   const base = { teamId: side.teamId, teamAbbr: side.teamAbbr };
+  // V6 — what the aprons and a hard cap read: the books without cap holds.
+  const afterForAprons = after - (side.capHolds ?? 0);
 
   const playersOut = side.outgoingPlayers.length;
   const pairing = aggregationNeeded(side.incomingPlayers, side.outgoingPlayers);
@@ -863,7 +875,8 @@ function apronChecks(
           `Include one ${side.shortName} player earning at least ${money(unmatched.salary)}.`,
         );
       }
-      const shedTo = tier === TIER.secondApron ? after - cap.secondApron : 0;
+      const shedTo =
+        tier === TIER.secondApron ? afterForAprons - cap.secondApron : 0;
       if (shedTo > 0) {
         toFix.push(
           `Shed ${money(shedTo)} more so the ${side.shortName} finish at or under the Second Apron.`,
@@ -919,7 +932,7 @@ function apronChecks(
     triggers.push(exceptions.trigger);
   }
 
-  const reserve = { teamSalaryAfter: after };
+  const reserve = { teamSalaryAfter: afterForAprons };
   const existing = side.hardCap?.apron ?? null;
 
   for (const trigger of triggers) {

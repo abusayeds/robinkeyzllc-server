@@ -3,6 +3,7 @@ import { CapController, LeagueCapController } from './cap.controller';
 import { CapService } from './cap.service';
 import { AverageSalaryService } from './average-salary.service';
 import { HardCapService } from './hard-cap.service';
+import { CapHoldService } from './cap-hold.service';
 import { TaxHistoryService } from './tax-history.service';
 
 // Global: tiers, thresholds and matching bands are read by trades, salaries,
@@ -16,12 +17,14 @@ import { TaxHistoryService } from './tax-history.service';
     HardCapService,
     AverageSalaryService,
     TaxHistoryService,
+    CapHoldService,
   ],
   exports: [
     CapService,
     HardCapService,
     AverageSalaryService,
     TaxHistoryService,
+    CapHoldService,
   ],
 })
 export class CapModule {}

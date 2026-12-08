@@ -21,21 +21,24 @@ export const CAP_YEAR_2026 = {
   // own from its own contracts.
 } as const;
 
-/** Rule 10.11 — minimum salary as a percentage of the cap, by years of service. */
+/**
+ * Rule 10.11 — minimum salary as a percentage of the cap, by years of service.
+ * V6 (client notes page 6): the client's own three-decimal figures.
+ */
 export const MINIMUM_SALARY_SCALE: {
   yearsOfService: number;
   percentOfCap: number;
 }[] = [
-  { yearsOfService: 0, percentOfCap: 0.8231 },
-  { yearsOfService: 1, percentOfCap: 1.3246 },
-  { yearsOfService: 2, percentOfCap: 1.4848 },
-  { yearsOfService: 3, percentOfCap: 1.5383 },
-  { yearsOfService: 4, percentOfCap: 1.5917 },
-  { yearsOfService: 5, percentOfCap: 1.7252 },
-  { yearsOfService: 6, percentOfCap: 1.8587 },
-  { yearsOfService: 7, percentOfCap: 1.9922 },
-  { yearsOfService: 8, percentOfCap: 2.1258 },
-  { yearsOfService: 9, percentOfCap: 2.1363 },
+  { yearsOfService: 0, percentOfCap: 0.823 },
+  { yearsOfService: 1, percentOfCap: 1.325 },
+  { yearsOfService: 2, percentOfCap: 1.485 },
+  { yearsOfService: 3, percentOfCap: 1.538 },
+  { yearsOfService: 4, percentOfCap: 1.592 },
+  { yearsOfService: 5, percentOfCap: 1.725 },
+  { yearsOfService: 6, percentOfCap: 1.859 },
+  { yearsOfService: 7, percentOfCap: 1.992 },
+  { yearsOfService: 8, percentOfCap: 2.126 },
+  { yearsOfService: 9, percentOfCap: 2.136 },
   // 10 means "10 or more": the scale stops rising here.
   { yearsOfService: 10, percentOfCap: 2.35 },
 ];

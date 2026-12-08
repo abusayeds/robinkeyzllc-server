@@ -57,6 +57,9 @@ model LeaguePlayer {
   @@unique([leagueId, playerId])
   @@index([leagueId, teamId])
   @@index([leagueId, status])
+  // Created by the bird_rights_team migration; declared here so a later
+  // migration does not drop it as drift.
+  @@index([birdRightsTeamId])
 }
 
 // The league's own contract. Never the real NBA one — that is kept separately
@@ -85,6 +88,11 @@ model Contract {
   // Set by a QO cell on the import row: he becomes a restricted free agent
   // when this contract runs out.
   rfaOnExpiry Boolean @default(false)
+
+  // V6 — the team option a team declined on a rookie-scale contract. The
+  // amount becomes his cap hold at the new league year, and caps what that
+  // team may re-sign him for. Written by the Decline Team Option action.
+  declinedOptionAmount Int?
 
   isActive Boolean @default(true)
 
@@ -133,7 +141,7 @@ model ContractYear {
 // because the two can disagree on purpose: the dead money sits with the team
 // that waived him while he plays for somebody else.
 model DeadMoney {
-  id       Int @id @default(autoincrement())
+  id       Int  @id @default(autoincrement())
   leagueId Int
   teamId   Int
   // Null only for a Second-Apron repeater charge, which belongs to the team
@@ -156,8 +164,8 @@ model DeadMoney {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
-  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  league League  @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  team   Team    @relation(fields: [teamId], references: [id], onDelete: Cascade)
   player Player? @relation(fields: [playerId], references: [id], onDelete: Restrict)
 
   @@unique([leagueId, teamId, playerId, seasonStartYear])
@@ -180,6 +188,26 @@ model CapHold {
   amount Int
 
   isQualifyingOffer Boolean @default(false)
+
+  // V6 — how the amount was reached, so every page can say why a hold is what
+  // it is ("Bird · 190% of $8.0M"). `rule` is null on a hold written before
+  // V6; `basis` is the one-line explanation built when the hold was worked out.
+  rule            CapHoldRule?
+  previousSalary  Int?
+  // The contract he is coming off (rookie scale, minimum, two-way), kept so
+  // the hold can be worked out again once the league average is locked.
+  offContractType ContractType?
+  percent         Float?
+  // A restricted free agent's qualifying offer, which the hold can't go under.
+  qualifyingOffer Int?
+  // Set when the minimum or maximum limit changed the formula's answer.
+  limit           CapHoldLimit?
+  basis           String?
+
+  // V6 — a declined rookie-scale team option: the team holding him at the
+  // end of the season can't re-sign him for a starting salary above this.
+  // Other teams can offer more.
+  reSignCeiling Int?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt

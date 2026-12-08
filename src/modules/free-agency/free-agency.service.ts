@@ -16,6 +16,7 @@ import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
+import { CapHoldService } from '../cap/cap-hold.service';
 import { TaxHistoryService } from '../cap/tax-history.service';
 import { TIER_LABEL, tierFor, toolsFor } from '../cap/cap.tiers';
 import {
@@ -173,7 +174,75 @@ export class FreeAgencyService {
     private readonly taxHistory: TaxHistoryService,
     private readonly news: NewsPublisher,
     private readonly playerStats: PlayerStatsService,
+    private readonly capHolds: CapHoldService,
   ) {}
+
+  /**
+   * V6 (client notes page 6) — a veteran minimum contract.
+   *
+   * It lasts 1 or 2 seasons. Each season pays the minimum for his years of
+   * service that season at that season's cap: the first at his service
+   * today, the second at one more year against the next season's cap. The
+   * raise is whatever gets from one to the other, so the offer stores the
+   * same two salaries the contract will.
+   */
+  private async veteranMinimumTerms(
+    leagueId: number,
+    seasonStartYear: number,
+    years: number,
+    yearsOfService: number | null,
+  ) {
+    if (years < 1 || years > 2) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'A veteran minimum contract is 1 or 2 seasons.',
+      );
+    }
+    const yos = Math.max(0, yearsOfService ?? 0);
+    const [thisCap, nextCap] = await Promise.all([
+      this.capService.forLeague(leagueId, seasonStartYear),
+      this.capService.forLeague(leagueId, seasonStartYear + 1),
+    ]);
+    const first = await this.capService.minimumSalary(
+      thisCap.salaryCap,
+      Math.min(yos, 10),
+    );
+    if (years === 1 || first <= 0) {
+      return { firstYearSalary: first, raisePct: 0 };
+    }
+    const second = await this.capService.minimumSalary(
+      nextCap.salaryCap || thisCap.salaryCap,
+      Math.min(yos + 1, 10),
+    );
+    return {
+      firstYearSalary: first,
+      raisePct: ((second - first) / first) * 100,
+    };
+  }
+
+  /**
+   * V6 — a team that declined a rookie-scale option on this player can't
+   * re-sign him for a starting salary above the option amount. Other teams
+   * can offer more, so this only ever stops the team holding his hold.
+   */
+  private async assertUnderReSignCeiling(
+    leagueId: number,
+    teamId: number,
+    leaguePlayerId: number,
+    firstYearSalary: number,
+  ) {
+    const ceiling = await this.capHolds.reSignCeiling(
+      leagueId,
+      teamId,
+      leaguePlayerId,
+    );
+    if (ceiling !== null && firstYearSalary > ceiling) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        `Your team declined his rookie-scale option, so it can't re-sign him for more than $${ceiling.toLocaleString('en-US')} in the first season. Other teams can offer more.`,
+      );
+    }
+  }
 
   async list(leagueId: number, status?: FreeAgencyOfferStatus) {
     const [league, offers] = await Promise.all([
@@ -242,7 +311,7 @@ export class FreeAgencyService {
         id: true,
         status: true,
         teamId: true,
-        player: { select: { name: true } },
+        player: { select: { name: true, yearsOfService: true } },
       },
     });
     if (!target) {
@@ -267,6 +336,20 @@ export class FreeAgencyService {
       contractType: payload.contractType ?? ContractType.standard,
       signedVia: payload.signedVia ?? SignedVia.capSpace,
     };
+
+    // V6 (client notes page 6) — a veteran minimum contract is 1 or 2
+    // seasons and pays the minimum, worked out for him rather than typed.
+    if (terms.contractType === ContractType.veteranMinimum) {
+      Object.assign(
+        terms,
+        await this.veteranMinimumTerms(
+          leagueId,
+          league.seasonStartYear,
+          terms.years,
+          target.player.yearsOfService,
+        ),
+      );
+    }
 
     // Rule 10.1 — a partial guarantee is named season by season, and Rule
     // 10.14 pays out exactly what is named here when the player is released.
@@ -294,6 +377,13 @@ export class FreeAgencyService {
         );
       }
     }
+
+    await this.assertUnderReSignCeiling(
+      leagueId,
+      teamId,
+      target.id,
+      terms.firstYearSalary,
+    );
 
     const context = await this.contextFor(leagueId, teamId, league);
     const checks = checkOffer(terms, {
@@ -411,6 +501,13 @@ export class FreeAgencyService {
     };
     const isTwoWay = offer.contractType === ContractType.twoWay;
     const seasons = offerSeasons(terms, league.seasonStartYear);
+
+    await this.assertUnderReSignCeiling(
+      leagueId,
+      offer.teamId,
+      offer.leaguePlayerId,
+      offer.firstYearSalary,
+    );
 
     await this.prisma.$transaction(async (tx) => {
       // A free agent can hold an old, finished contract. It is marked inactive
@@ -694,6 +791,9 @@ export class FreeAgencyService {
     // is only ever shown for a league year nobody has entered figures for.
     const roomUnder = (line: number) =>
       context.capIsSet ? line - context.committed : null;
+    // V6 — cap holds count toward cap room only, never the tax or aprons.
+    const roomUnderTax = (line: number) =>
+      context.capIsSet ? line - (context.committed - context.capHolds) : null;
 
     return {
       ...team,
@@ -709,11 +809,11 @@ export class FreeAgencyService {
       committed: context.committed,
       capSpace: roomUnder(context.salaryCap),
       luxuryTax: context.luxuryTax,
-      luxuryTaxRoom: roomUnder(context.luxuryTax),
+      luxuryTaxRoom: roomUnderTax(context.luxuryTax),
       firstApron: context.firstApron,
-      firstApronRoom: roomUnder(context.firstApron),
+      firstApronRoom: roomUnderTax(context.firstApron),
       secondApron: context.secondApron,
-      secondApronRoom: roomUnder(context.secondApron),
+      secondApronRoom: roomUnderTax(context.secondApron),
       tier: context.tier,
       tierLabel: context.tierLabel,
       exceptions: context.exceptions,
@@ -826,10 +926,11 @@ export class FreeAgencyService {
       }),
     ]);
 
+    const capHolds = holds._sum.amount ?? 0;
     const committed =
       years.reduce((total, year) => total + year.capHit, 0) +
       (dead._sum.amount ?? 0) +
-      (holds._sum.amount ?? 0);
+      capHolds;
 
     const effective = await this.capService.forLeague(
       leagueId,
@@ -842,7 +943,7 @@ export class FreeAgencyService {
 
     // Rule 3.4 — every line is read against where the team lands, which on
     // this screen is where it stands before it offers anything.
-    const tier = tierFor(committed, effective);
+    const tier = tierFor(committed, effective, capHolds);
     // V5 — a Repeat Taxpayer over the tax line loses every MLE and the
     // Bi-Annual while it stays over.
     const history = await this.taxHistory.forTeam(
@@ -903,6 +1004,7 @@ export class FreeAgencyService {
       hardCapEnabled: league.settings?.hardCapEnabled ?? false,
       hardCapThreshold,
       committed,
+      capHolds,
       rosterCount: roster.filter(
         (row) => row.slotType === RosterSlotType.standard,
       ).length,

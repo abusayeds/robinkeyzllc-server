@@ -426,8 +426,11 @@ export class TradeService {
       checks,
       teams: sides.map((side) => {
         const after = committedAfter(side);
-        const tierBefore = tierFor(side.committed, cap);
-        const tier = tierFor(after, cap);
+        const tierBefore = tierFor(side.committed, cap, side.capHolds);
+        const tier = tierFor(after, cap, side.capHolds);
+        // V6 — cap holds count toward cap room only, so the tax and apron
+        // lines are measured from the books without them.
+        const afterForTax = after - (side.capHolds ?? 0);
         const matching = league.salaryMatching
           ? maxIncomingSalary({
               outgoing: side.outgoing,
@@ -472,9 +475,9 @@ export class TradeService {
           // can say "$800,000 Over" without doing the arithmetic itself.
           lines: [
             capLine('Salary Cap', cap.salaryCap, after),
-            capLine('Luxury Tax', cap.luxuryTax, after),
-            capLine('First Apron', cap.firstApron, after),
-            capLine('Second Apron', cap.secondApron, after),
+            capLine('Luxury Tax', cap.luxuryTax, afterForTax),
+            capLine('First Apron', cap.firstApron, afterForTax),
+            capLine('Second Apron', cap.secondApron, afterForTax),
           ],
           maxIncoming: matching?.limit ?? null,
           maxIncomingRule: matching?.ruleName ?? null,
@@ -824,7 +827,11 @@ export class TradeService {
           (side) =>
             maxIncomingSalary({
               outgoing: side.outgoing,
-              tierAfter: tierFor(committedAfter(side), league.cap),
+              tierAfter: tierFor(
+                committedAfter(side),
+                league.cap,
+                side.capHolds,
+              ),
               cap: league.cap,
               capRoomBefore: league.cap.salaryCap - side.committed,
               wasBelowCapBefore: side.committed < league.cap.salaryCap,
@@ -1582,6 +1589,7 @@ export class TradeService {
           years.reduce((sum, year) => sum + year.capHit, 0) +
           (dead._sum.amount ?? 0) +
           (holds._sum.amount ?? 0),
+        capHolds: holds._sum.amount ?? 0,
         isRepeatTaxpayer: repeaters.has(team.id),
         hardCap: hardCaps.get(team.id) ?? null,
         exceptions: exceptionRows

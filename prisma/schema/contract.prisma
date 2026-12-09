@@ -42,16 +42,17 @@ model LeaguePlayer {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  league          League            @relation(fields: [leagueId], references: [id], onDelete: Cascade)
-  player          Player            @relation(fields: [playerId], references: [id], onDelete: Restrict)
-  team            Team?             @relation(fields: [teamId], references: [id], onDelete: SetNull)
-  birdRightsTeam  Team?             @relation("birdRights", fields: [birdRightsTeamId], references: [id], onDelete: SetNull)
-  contracts       Contract[]
-  capHolds        CapHold[]
+  league                   League                    @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  player                   Player                    @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  team                     Team?                     @relation(fields: [teamId], references: [id], onDelete: SetNull)
+  birdRightsTeam           Team?                     @relation("birdRights", fields: [birdRightsTeamId], references: [id], onDelete: SetNull)
+  contracts                Contract[]
+  capHolds                 CapHold[]
   disabledPlayerExceptions DisabledPlayerException[]
-  faOffers        FreeAgencyOffer[]
-  tradeAssets     TradeAsset[]
-  tradeBlockEntry TradeBlockEntry?
+  faOffers                 FreeAgencyOffer[]
+  tradeAssets              TradeAsset[]
+  tradeBlockEntry          TradeBlockEntry?
+  waivers                  Waiver[]
 
   // One row per player per league: an import that produces two contract rows
   // for the same player is refused here as well as in the preview.
@@ -264,14 +265,61 @@ model Waiver {
   // nothing was owed.
   seasonsOwed    Int     @default(0)
 
+  // Rule 10.13 — the waiver period. A waived player sits on waivers until
+  // clearsAt; other teams claim him by waiver priority, and a claim moves his
+  // contract to the claiming team and clears this team's dead money. Rows from
+  // before waiver claims existed are `cleared` with no clearsAt.
+  leaguePlayerId  Int?
+  status          WaiverStatus    @default(cleared)
+  clearsAt        DateTime?
+  resolvedAt      DateTime?
+  claimedByTeamId Int?
+  // The contract he was waived from, kept so a claim can carry it over.
+  contractId      Int?
+  // His roster slot and Bird years when waived: a claim keeps both (Rule 9.4).
+  slotType        RosterSlotType?
+  birdYears       Int?
+
   createdAt DateTime @default(now())
 
-  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
-  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
-  player Player @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  league       League        @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  team         Team          @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  player       Player        @relation(fields: [playerId], references: [id], onDelete: Restrict)
+  leaguePlayer LeaguePlayer? @relation(fields: [leaguePlayerId], references: [id], onDelete: SetNull)
+  claimedBy    Team?         @relation("waiverClaimedBy", fields: [claimedByTeamId], references: [id], onDelete: SetNull)
+  claims       WaiverClaim[]
 
+  @@index([status, clearsAt])
   // No unique key, unlike `DeadMoney`: a player waived, re-signed and waived
   // again is two releases, and both are real events.
   @@index([leagueId, createdAt])
   @@index([leagueId, teamId])
+}
+
+// Rule 10.13 — a team's claim on a player while he is on waivers. Kept after
+// the waiver resolves, so the league can see who claimed and why one lost.
+model WaiverClaim {
+  id       Int  @id @default(autoincrement())
+  leagueId Int
+  waiverId Int
+  teamId   Int
+  userId   Int?
+
+  // Rule 10.13 — the claiming team must have cap room or a usable exception.
+  signedVia SignedVia         @default(capSpace)
+  status    WaiverClaimStatus @default(pending)
+  // Why a claim did not win: lower priority, or no longer legal at the time.
+  reason    String?
+
+  createdAt  DateTime  @default(now())
+  resolvedAt DateTime?
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  waiver Waiver @relation(fields: [waiverId], references: [id], onDelete: Cascade)
+  team   Team   @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  user   User?  @relation("waiverClaimsMade", fields: [userId], references: [id], onDelete: SetNull)
+
+  @@unique([waiverId, teamId])
+  @@index([leagueId, status])
+  @@index([teamId])
 }

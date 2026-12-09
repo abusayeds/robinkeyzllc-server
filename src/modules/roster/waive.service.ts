@@ -6,6 +6,7 @@ import {
   LeagueRole,
   NewsItemSource,
   NewsItemType,
+  WaiverStatus,
 } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -16,13 +17,12 @@ import { NewsPublisher } from '../news/news.publisher';
 /**
  * Rules 10.14 and 10.15 — waiving a player, and what it leaves behind.
  *
- * What this does **not** do is the waiver period itself (Rule 10.13): a waived
- * player is claimed by priority, and waiver priority is a commissioner setting
- * (Rule 2.8) that does not exist yet. Inventing an order would be inventing a
- * rule, so the player goes to `waived` and stays there until free agency or a
- * commissioner moves him. Rule 9.5's bird-year reset belongs to that same
- * step — it fires when he *clears waivers unclaimed*, not when he is waived —
- * so his bird years are left alone here.
+ * Waiving puts him on waivers (Rule 10.13) for the league's waiver period.
+ * `WaiversService` takes it from there: other teams claim him by waiver
+ * priority, a claim moves his contract to the claiming team and clears this
+ * team's dead money, and with no claim he clears to free agency. Rule 9.5's
+ * bird-year reset fires only when he clears unclaimed, so his bird years are
+ * left alone here.
  */
 
 /** One season of money the releasing team still owes. */
@@ -107,6 +107,13 @@ export class WaiveService {
   ) {
     const plan = await this.plan(leagueId, teamId, leaguePlayerId, userId);
 
+    const settings = await this.prisma.leagueSettings.findUnique({
+      where: { leagueId },
+      select: { waiverPeriodHours: true },
+    });
+    const periodHours = settings?.waiverPeriodHours ?? 48;
+    const clearsAt = new Date(Date.now() + periodHours * 3600 * 1000);
+
     if (stretch) {
       if (!plan.stretch) {
         throw new AppError(
@@ -177,6 +184,13 @@ export class WaiveService {
           deadMoneyTotal: owedTotal,
           isStretched: stretch,
           seasonsOwed: owedSeasons,
+          // Rule 10.13 — on waivers until the period ends.
+          leaguePlayerId,
+          status: WaiverStatus.onWaivers,
+          clearsAt,
+          contractId: plan.contractId,
+          slotType: plan.slotType,
+          birdYears: plan.birdYears,
         },
         select: {
           id: true,
@@ -207,14 +221,16 @@ export class WaiveService {
           throughSeasonStartYear: null,
         },
         summary:
-          owedTotal > 0
+          (owedTotal > 0
             ? `${stretch ? 'Stretched over' : 'Dead money across'} ${owedSeasons} ${owedSeasons === 1 ? 'season' : 'seasons'}.`
-            : 'Nothing was guaranteed, so no dead money is carried.',
+            : 'Nothing was guaranteed, so no dead money is carried.') +
+          ` On waivers for ${periodHours} hours; a claim by another team takes on his contract${owedTotal > 0 ? ' and clears the dead cap' : ''}.`,
       });
     });
 
     return {
       playerName: plan.playerName,
+      clearsAt,
       stretched: stretch,
       seasons: rows.filter((row) => row.amount > 0),
       total: owedTotal,
@@ -252,6 +268,8 @@ export class WaiveService {
         id: true,
         playerId: true,
         status: true,
+        slotType: true,
+        birdYears: true,
         player: { select: { name: true } },
         contracts: {
           where: { isActive: true },
@@ -308,6 +326,8 @@ export class WaiveService {
       playerId: row.playerId,
       playerName: row.player.name,
       contractId: contract?.id ?? null,
+      slotType: row.slotType,
+      birdYears: row.birdYears,
       seasonStartYear,
       straight,
       total,

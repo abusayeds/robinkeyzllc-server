@@ -26,10 +26,7 @@ export class NewsPublisher {
   constructor(private readonly prisma: PrismaService) {}
 
   /**
-   * One post, written once.
-   *
-   * `skipDuplicates` is not available on a single create, so the unique
-   * constraint is caught instead: being asked twice is expected, not an error
+   * One post, written once: being asked twice is expected, not an error
    * worth failing a trade over.
    */
   private async write(
@@ -43,25 +40,33 @@ export class NewsPublisher {
     },
   ) {
     const headline = autoHeadline(input.type, input.payload, input.sourceId);
-    let item: { id: number } | null = null;
-    try {
-      item = await tx.leagueNewsItem.create({
-        data: {
+    // ON CONFLICT DO NOTHING, never a caught unique violation: in Postgres a
+    // failed statement aborts the whole transaction, so catching it here
+    // would let COMMIT quietly roll back the move this post describes.
+    const { count } = await tx.leagueNewsItem.createMany({
+      data: {
+        leagueId: input.leagueId,
+        type: input.type,
+        autoHeadline: headline,
+        payload: input.payload as unknown as Prisma.InputJsonValue,
+        sourceType: input.sourceType,
+        sourceId: input.sourceId,
+      },
+      skipDuplicates: true,
+    });
+    // Already posted. Nothing to announce a second time.
+    if (count === 0) return;
+
+    const item = await tx.leagueNewsItem.findUniqueOrThrow({
+      where: {
+        leagueId_sourceType_sourceId: {
           leagueId: input.leagueId,
-          type: input.type,
-          autoHeadline: headline,
-          payload: input.payload as unknown as Prisma.InputJsonValue,
           sourceType: input.sourceType,
           sourceId: input.sourceId,
         },
-        select: { id: true },
-      });
-    } catch (error) {
-      const known = error as { code?: string };
-      if (known.code !== 'P2002') throw error;
-      // Already posted. Nothing to announce a second time.
-      return;
-    }
+      },
+      select: { id: true },
+    });
 
     await this.announce(tx, input.leagueId, item.id, input.type, headline);
   }
@@ -71,8 +76,9 @@ export class NewsPublisher {
    *
    * One format everywhere: the bell carries the label and the headline, and
    * the link opens the post itself, so a member reads the same sentence
-   * wherever they meet it. Never allowed to throw — a notification row must
-   * not be able to roll back the move it is describing.
+   * wherever they meet it. Not wrapped in a catch: inside a Postgres
+   * transaction a failed statement aborts it whatever JavaScript does, and a
+   * caught error would turn into a silent rollback behind a success reply.
    */
   private async announce(
     tx: Prisma.TransactionClient,
@@ -81,33 +87,29 @@ export class NewsPublisher {
     type: NewsItemType,
     headline: string,
   ) {
-    try {
-      const members = await tx.leagueMember.findMany({
-        where: { leagueId },
-        select: { userId: true },
-      });
-      if (members.length === 0) return;
+    const members = await tx.leagueMember.findMany({
+      where: { leagueId },
+      select: { userId: true },
+    });
+    if (members.length === 0) return;
 
-      await tx.notification.createMany({
-        data: members.map((member) => ({
-          userId: member.userId,
-          // Every transaction post is league news; the bell groups them the
-          // same way the page does.
-          type:
-            type === NewsItemType.trade || type === NewsItemType.veto
-              ? NotificationType.tradeProposal
-              : type === NewsItemType.taxHistory
-                ? NotificationType.announcement
-                : NotificationType.freeAgency,
-          title: '🚨 BREAKING NEWS',
-          detail: headline,
-          leagueId,
-          link: `/league/news/news-${itemId}`,
-        })),
-      });
-    } catch {
-      // Swallowed on purpose: see the note above.
-    }
+    await tx.notification.createMany({
+      data: members.map((member) => ({
+        userId: member.userId,
+        // Every transaction post is league news; the bell groups them the
+        // same way the page does.
+        type:
+          type === NewsItemType.trade || type === NewsItemType.veto
+            ? NotificationType.tradeProposal
+            : type === NewsItemType.taxHistory
+              ? NotificationType.announcement
+              : NotificationType.freeAgency,
+        title: '🚨 BREAKING NEWS',
+        detail: headline,
+        leagueId,
+        link: `/league/news/news-${itemId}`,
+      })),
+    });
   }
 
   /**

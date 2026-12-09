@@ -32,6 +32,7 @@ import { TransactionsModule } from './modules/transactions/transactions.module';
 import { PlatformModule } from './modules/platform/platform.module';
 import { NewsModule } from './modules/news/news.module';
 import { TaxHistoryModule } from './modules/tax-history/tax-history.module';
+import { WaiversModule } from './modules/waivers/waivers.module';
 
 @Module({
   imports: [
@@ -70,6 +71,7 @@ import { TaxHistoryModule } from './modules/tax-history/tax-history.module';
     PlatformModule,
     NewsModule,
     TaxHistoryModule,
+    WaiversModule,
   ],
   controllers: [AppController],
 })

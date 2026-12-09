@@ -47,11 +47,11 @@ model FreeAgencyOffer {
 
   // V6 3.11 — an offer to another team's restricted free agent is an offer
   // sheet. When the player signs it, his team has 48 hours to match.
-  isOfferSheet   Boolean               @default(false)
-  matchTeamId    Int?
-  sheetSignedAt  DateTime?
-  matchDeadline  DateTime?
-  matchDecision  OfferSheetDecision?
+  isOfferSheet  Boolean             @default(false)
+  matchTeamId   Int?
+  sheetSignedAt DateTime?
+  matchDeadline DateTime?
+  matchDecision OfferSheetDecision?
 
   expiresAt   DateTime?
   respondedAt DateTime?

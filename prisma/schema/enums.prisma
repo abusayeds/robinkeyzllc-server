@@ -177,6 +177,8 @@ enum ContractSource {
   signing
   trade
   commissionerEdit
+  // Rule 10.13 — carried over from the waiving team by a claim.
+  waiverClaim
 }
 
 enum ContractType {
@@ -360,6 +362,8 @@ enum NewsItemSource {
   draftPickEvent
   contract
   taxHistoryOverride
+  // Rule 10.13 — a claim off waivers, keyed on the claim.
+  waiverClaim
 }
 
 // V5 — how a league's Average Player Salary was set for a league year.
@@ -437,4 +441,26 @@ enum OfferSheetDecision {
   matched
   declined
   lapsed
+}
+
+// Rule 10.13 — where a waiver stands.
+enum WaiverStatus {
+  onWaivers
+  claimed
+  cleared
+}
+
+enum WaiverClaimStatus {
+  pending
+  awarded
+  lost
+  withdrawn
+}
+
+// Rule 2.8 — waiver priority is a commissioner setting.
+enum WaiverPriorityMode {
+  // Worst record first, as in the NBA.
+  reverseStandings
+  // An order the commissioner sets.
+  custom
 }

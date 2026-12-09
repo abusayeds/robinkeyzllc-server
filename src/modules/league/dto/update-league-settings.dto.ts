@@ -3,8 +3,11 @@ import {
   FreeAgencyStyle,
   HardCapThreshold,
   LeagueSetupMode,
+  WaiverPriorityMode,
 } from '@prisma/client';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsBoolean,
   IsEnum,
   IsInt,
@@ -173,4 +176,25 @@ export class UpdateLeagueSettingsDto {
   @Min(0)
   @Max(240)
   pregameLockMinutes?: number;
+
+  /** Rule 10.13 — how long a waived player stays on waivers, in hours. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(168)
+  waiverPeriodHours?: number;
+
+  /** Rule 2.8 — reverse standings, or the commissioner's own order. */
+  @IsOptional()
+  @IsEnum(WaiverPriorityMode)
+  waiverPriority?: WaiverPriorityMode;
+
+  /** Team ids, highest priority first. Used in custom mode. */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(60)
+  @Type(() => Number)
+  @IsInt({ each: true })
+  waiverOrder?: number[];
 }

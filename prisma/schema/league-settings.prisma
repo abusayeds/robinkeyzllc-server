@@ -74,6 +74,13 @@ model LeagueSettings {
   // here; enforcing it needs game times, which are entered by hand.
   pregameLockMinutes Int @default(5)
 
+  // Rule 10.13 / 2.8 — how long a waived player stays on waivers, and who
+  // wins when more than one team claims him. 48 hours is the NBA's period.
+  waiverPeriodHours Int                @default(48)
+  waiverPriority    WaiverPriorityMode @default(reverseStandings)
+  // Team ids, highest priority first. Read only in `custom` mode.
+  waiverOrder       Int[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

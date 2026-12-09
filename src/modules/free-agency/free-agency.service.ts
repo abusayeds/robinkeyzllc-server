@@ -407,10 +407,21 @@ export class FreeAgencyService {
     const isOfferSheet = rfaTeamId !== null && rfaTeamId !== teamId;
     const matchTeamId = isOfferSheet ? rfaTeamId : null;
 
+    if (target.status === LeaguePlayerStatus.waived) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'He is on waivers. Claim him on the Waiver Wire, or sign him once he clears.',
+      );
+    }
+
     const context = await this.contextFor(leagueId, teamId, league);
     const checks = checkOffer(terms, {
       ...context,
-      playerIsFree: target.status !== LeaguePlayerStatus.rostered,
+      // Rule 10.13 — a player on waivers can only be claimed. He is signable
+      // once he clears and becomes a free agent.
+      playerIsFree:
+        target.status === LeaguePlayerStatus.freeAgent ||
+        target.status === LeaguePlayerStatus.rightsHeld,
     });
 
     // V6 Part 4 / Rule 9.10 — a signing named as a Disabled Player Exception
@@ -1275,6 +1286,17 @@ export class FreeAgencyService {
       hardCapEnabled: context.hardCapEnabled,
       hardCapThreshold: context.hardCapThreshold,
     };
+  }
+
+  /**
+   * Rule 10.13 — what a team can spend this season, for a waiver claim. The
+   * same figures an offer is judged against, so a claim and a signing can
+   * never disagree about a team's room or its exceptions.
+   */
+  async capContextFor(leagueId: number, teamId: number) {
+    const league = await this.leagueState(leagueId);
+    const context = await this.contextFor(leagueId, teamId, league);
+    return { ...context, seasonStartYear: league.seasonStartYear };
   }
 
   private async findOffer(leagueId: number, offerId: number) {

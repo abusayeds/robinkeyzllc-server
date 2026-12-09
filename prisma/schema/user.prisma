@@ -17,17 +17,18 @@ model User {
   contentUpdates    LeagueContent[]
   notifications     Notification[]
 
-  leagueInvitesReceived LeagueInvite[]    @relation("leagueInvitesReceived")
-  leagueInvitesSent     LeagueInvite[]    @relation("leagueInvitesSent")
-  playerAliasesCreated  PlayerAlias[]     @relation("playerAliasesCreated")
-  importBatchesUploaded ImportBatch[]     @relation("importBatchesUploaded")
-  freeAgencyOffersMade  FreeAgencyOffer[] @relation("freeAgencyOffersMade")
-  tradesProposed        Trade[]           @relation("tradesProposed")
-  tradesApproved        Trade[]           @relation("tradesApproved")
-  tradeResponses        TradeTeam[]       @relation("tradeResponses")
-  tradeBlockListings    TradeBlockEntry[] @relation("tradeBlockListings")
+  leagueInvitesReceived LeagueInvite[]            @relation("leagueInvitesReceived")
+  leagueInvitesSent     LeagueInvite[]            @relation("leagueInvitesSent")
+  playerAliasesCreated  PlayerAlias[]             @relation("playerAliasesCreated")
+  importBatchesUploaded ImportBatch[]             @relation("importBatchesUploaded")
+  freeAgencyOffersMade  FreeAgencyOffer[]         @relation("freeAgencyOffersMade")
+  tradesProposed        Trade[]                   @relation("tradesProposed")
+  tradesApproved        Trade[]                   @relation("tradesApproved")
+  tradeResponses        TradeTeam[]               @relation("tradeResponses")
+  tradeBlockListings    TradeBlockEntry[]         @relation("tradeBlockListings")
   teamRecordEdits       TeamRecordEntry[]
   draftPickEvents       DraftPickEvent[]
   dpeRequested          DisabledPlayerException[] @relation("dpeRequested")
   dpeDecided            DisabledPlayerException[] @relation("dpeDecided")
+  waiverClaimsMade      WaiverClaim[]             @relation("waiverClaimsMade")
 }

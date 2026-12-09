@@ -526,6 +526,12 @@ export class LeagueService {
         },
         pregameLockMinutes: settings.pregameLockMinutes,
       },
+      // Rule 10.13 / 2.8 — the waiver period and priority.
+      waivers: {
+        periodHours: settings.waiverPeriodHours,
+        priority: settings.waiverPriority,
+        order: settings.waiverOrder,
+      },
       // Entered by the Super Admin each league year (Article 2), not worked
       // out from the cap by a multiplier.
       thresholds,

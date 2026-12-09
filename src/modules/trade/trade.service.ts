@@ -31,7 +31,15 @@ import { APRON_LABEL } from '../cap/cap.hardcap';
 import { NewsPublisher } from '../news/news.publisher';
 import { NotificationService } from '../notification/notification.service';
 import { maxIncomingSalary } from '../cap/cap.tiers';
-import { deadlinePassed, findTradeDeadline } from '../league/trade-deadline';
+import { findTradeDeadline } from '../league/trade-deadline';
+import {
+  dayAfter,
+  onOrBefore,
+  ruleDatesFor,
+  shortDate,
+  within,
+} from '../league/rule-dates';
+import { ContractActionsService } from '../contract-actions/contract-actions.service';
 import { EvaluateTradeDto } from './dto/evaluate-trade.dto';
 import { ProposeTradeDto, TradeAssetDto } from './dto/propose-trade.dto';
 import {
@@ -137,7 +145,43 @@ export class TradeService {
     private readonly taxHistory: TaxHistoryService,
     private readonly news: NewsPublisher,
     private readonly notifications: NotificationService,
+    private readonly contractActions: ContractActionsService,
   ) {}
+
+  /**
+   * V6 3.3 — a player newly signed cannot be traded until Dec 15 or three
+   * months after he signed, whichever is later. Refused when proposed, with
+   * the date he becomes tradeable.
+   */
+  private async assertPlayersTradeable(
+    leagueId: number,
+    assets: {
+      kind: TradeAssetKind;
+      leaguePlayerId?: number | null;
+      fromTeamId: number;
+    }[],
+  ) {
+    for (const asset of assets) {
+      if (asset.kind !== TradeAssetKind.player || !asset.leaguePlayerId)
+        continue;
+      const reason = await this.contractActions.blockedReason(
+        leagueId,
+        asset.fromTeamId,
+        asset.leaguePlayerId,
+        'trade',
+      );
+      if (reason) {
+        const lp = await this.prisma.leaguePlayer.findUnique({
+          where: { id: asset.leaguePlayerId },
+          select: { player: { select: { name: true } } },
+        });
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          `${lp?.player.name ?? 'This player'}: ${reason}`,
+        );
+      }
+    }
+  }
 
   async list(leagueId: number, status?: TradeStatus, teamId?: number) {
     const trades = await this.prisma.trade.findMany({
@@ -238,6 +282,7 @@ export class TradeService {
 
     const league = await this.leagueState(leagueId);
     const assets = await this.resolveAssets(leagueId, payload, league);
+    await this.assertPlayersTradeable(leagueId, assets);
     const sides = await this.buildSides(leagueId, teams, assets, league);
 
     const checks = checkTrade(sides, {
@@ -1625,6 +1670,20 @@ export class TradeService {
 
     const cap = await this.cap.forLeague(leagueId, seasonStartYear);
 
+    // V6 3.3 — trading is closed from the deadline until the day after the
+    // Finals, and during the free agency moratorium.
+    const dates = await ruleDatesFor(this.prisma, leagueId, seasonStartYear);
+    const now = new Date();
+    const afterDeadline =
+      !onOrBefore(dates.tradeDeadline.start, now) &&
+      now < dayAfter(dates.finalsEnd.start);
+    const moratorium = within(dates.freeAgencyMoratorium, now);
+    const closedLabel = afterDeadline
+      ? `${deadline?.title ?? 'trade deadline'}, ${shortDate(dates.tradeDeadline.start)}; trading reopens ${shortDate(dayAfter(dates.finalsEnd.start))}`
+      : moratorium
+        ? `free agency moratorium, ${shortDate(dates.freeAgencyMoratorium.start)} – ${shortDate(dates.freeAgencyMoratorium.end ?? dates.freeAgencyMoratorium.start)}`
+        : null;
+
     return {
       seasonStartYear,
       cap,
@@ -1643,9 +1702,8 @@ export class TradeService {
         league.settings?.allowTradingTradeExceptions ?? false,
       commissionerTradeApproval:
         league.settings?.commissionerTradeApproval ?? false,
-      // No trade date on the calendar means no deadline to be past.
-      deadlinePassed: deadline ? deadlinePassed(deadline) : false,
-      deadlineLabel: deadline?.title ?? null,
+      deadlinePassed: afterDeadline || moratorium,
+      deadlineLabel: closedLabel ?? deadline?.title ?? null,
     };
   }
 

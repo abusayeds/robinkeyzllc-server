@@ -9,7 +9,12 @@ import { AverageSalaryService } from '../cap/average-salary.service';
 import { CapHoldService } from '../cap/cap-hold.service';
 import { TaxHistoryAdminService } from '../tax-history/tax-history-admin.service';
 import { NotificationService } from '../notification/notification.service';
-import { buildDefaultCalendar, nextSeason } from './calendar.template';
+import {
+  buildDefaultCalendar,
+  nextSeason,
+  seasonStartYear,
+} from './calendar.template';
+import { ruleDatesFor } from './rule-dates';
 import {
   CreateCalendarEventDto,
   UpdateCalendarEventDto,
@@ -576,6 +581,10 @@ export class LeagueService {
 
     const target = season ?? league.season;
 
+    // V6 — a calendar made before the contract rules needed their dates gets
+    // the missing ones added, so the commissioner sees and can move them.
+    await ruleDatesFor(this.prisma, leagueId, seasonStartYear(target));
+
     const events = await this.prisma.leagueCalendarEvent.findMany({
       where: { leagueId, season: target },
       orderBy: [{ startDate: 'asc' }, { id: 'asc' }],
@@ -684,7 +693,15 @@ export class LeagueService {
   }
 
   async deleteCalendarEvent(leagueId: number, eventId: number) {
-    await this.findCalendarEvent(leagueId, eventId);
+    const event = await this.findCalendarEvent(leagueId, eventId);
+
+    // V6 — the contract rules read this date. It can be moved, not removed.
+    if (event.key) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        `"${event.title}" is used by the contract rules. Change its date instead of deleting it.`,
+      );
+    }
 
     await this.prisma.leagueCalendarEvent.delete({ where: { id: eventId } });
 
@@ -721,6 +738,7 @@ export class LeagueService {
       (event) => ({
         leagueId,
         season: target,
+        key: event.key,
         title: event.title,
         phase: event.phase,
         description: event.description,

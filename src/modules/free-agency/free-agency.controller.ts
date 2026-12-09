@@ -139,4 +139,70 @@ export class FreeAgencyController {
       data,
     });
   }
+
+  // V6 3.11 — an offer sheet waiting on the original team: its terms and the
+  // cap impact of matching.
+  @Get('offers/:offerId/offer-sheet')
+  @LeagueAuth()
+  async offerSheet(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+    @Param('offerId', ParseIntPipe) offerId: number,
+  ) {
+    const data = await this.freeAgencyService.offerSheetDetail(
+      leagueId,
+      offerId,
+    );
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: 'Offer sheet retrieved successfully',
+      data,
+    });
+  }
+
+  // V6 3.11 — the original team matches or declines. Its owner or co-owner.
+  @Post('offers/:offerId/match')
+  @LeagueAuth()
+  async match(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+    @Param('offerId', ParseIntPipe) offerId: number,
+    @CurrentUser('id') userId: number,
+  ) {
+    const data = await this.freeAgencyService.respondToOfferSheet(
+      leagueId,
+      offerId,
+      userId,
+      true,
+    );
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: 'Offer sheet matched',
+      data,
+    });
+  }
+
+  @Post('offers/:offerId/decline-match')
+  @LeagueAuth()
+  async declineMatch(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+    @Param('offerId', ParseIntPipe) offerId: number,
+    @CurrentUser('id') userId: number,
+  ) {
+    const data = await this.freeAgencyService.respondToOfferSheet(
+      leagueId,
+      offerId,
+      userId,
+      false,
+    );
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: 'Offer sheet declined; the player joins the other team',
+      data,
+    });
+  }
 }

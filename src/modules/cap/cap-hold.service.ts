@@ -4,6 +4,7 @@ import {
   ContractType,
   LeaguePlayerStatus,
   Prisma,
+  QualifyingOfferStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../../common/errors/appError';
@@ -176,7 +177,13 @@ export class CapHoldService {
    * that wrote "CH" ahead of time) is worked out again rather than doubled,
    * and one the commissioner typed an amount for is left alone.
    */
-  async createForNewLeagueYear(leagueId: number, newSeasonStartYear: number) {
+  async createForNewLeagueYear(
+    leagueId: number,
+    newSeasonStartYear: number,
+    // V6 3.5 — a veteran option declined after the league year began makes
+    // one player a free agent mid-year; only his hold is created then.
+    onlyLeaguePlayerId?: number,
+  ) {
     const endedIn = newSeasonStartYear - 1;
     const context = await this.contextFor(leagueId, newSeasonStartYear);
 
@@ -185,6 +192,7 @@ export class CapHoldService {
         leagueId,
         isActive: true,
         endSeasonStartYear: endedIn,
+        ...(onlyLeaguePlayerId ? { leaguePlayerId: onlyLeaguePlayerId } : {}),
         // A player signed past this season (an extension) is not a free
         // agent: his next contract already runs into the new year.
         leaguePlayer: {
@@ -201,6 +209,8 @@ export class CapHoldService {
         teamId: true,
         contractType: true,
         rfaOnExpiry: true,
+        qualifyingOfferStatus: true,
+        qualifyingOfferAmount: true,
         declinedOptionAmount: true,
         years: {
           where: { seasonStartYear: endedIn },
@@ -230,8 +240,13 @@ export class CapHoldService {
           previousSalary: contract.years[0]?.salary ?? null,
           offContractType: contract.contractType,
           declinedOptionAmount: contract.declinedOptionAmount,
-          isRestricted: contract.rfaOnExpiry,
-          qualifyingOffer: null,
+          // V6 3.6 — a withdrawn qualifying offer leaves him unrestricted.
+          isRestricted:
+            contract.rfaOnExpiry &&
+            contract.qualifyingOfferStatus !== QualifyingOfferStatus.withdrawn,
+          // The amount the team extended, when it extended one (a first-round
+          // pick's is his slot's QO %); otherwise the veteran formula.
+          qualifyingOffer: contract.qualifyingOfferAmount,
         };
 
         // The team holds his rights either way; a two-way player simply
@@ -410,6 +425,24 @@ export class CapHoldService {
       throw new AppError(
         HttpStatus.FORBIDDEN,
         `Your team does not hold ${lp.player.name}'s rights.`,
+      );
+    }
+
+    // V6 3.9 — a restricted free agent can't be renounced while his
+    // qualifying offer stands; the team withdraws it first.
+    const last = await this.prisma.contract.findFirst({
+      where: { leaguePlayerId, teamId, isActive: true },
+      orderBy: { endSeasonStartYear: 'desc' },
+      select: { rfaOnExpiry: true, qualifyingOfferStatus: true },
+    });
+    if (
+      last &&
+      (last.qualifyingOfferStatus === QualifyingOfferStatus.extended ||
+        (last.qualifyingOfferStatus === null && last.rfaOnExpiry))
+    ) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        `${lp.player.name} is a restricted free agent. Withdraw his qualifying offer first.`,
       );
     }
 

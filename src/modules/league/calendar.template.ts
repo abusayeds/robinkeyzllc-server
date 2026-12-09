@@ -1,10 +1,12 @@
-import { CalendarPhase } from '@prisma/client';
+import { CalendarKey, CalendarPhase } from '@prisma/client';
 
 // A league's starting calendar. Dates are stored as month and day with the
 // year worked out from the season, because the same template is reused every
 // season. yearOffset 0 is the season's first year, 1 is the next one, so a
 // season written "2026-27" runs from April 2026 to April 2027.
 type TCalendarTemplateEntry = {
+  // V6 — set on the dates the contract rules read; see CalendarKey.
+  key?: CalendarKey;
   title: string;
   phase: CalendarPhase;
   description: string;
@@ -19,6 +21,7 @@ type TCalendarTemplateEntry = {
 
 export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
   {
+    key: CalendarKey.leagueYearStart,
     title: 'Start of New League Year',
     phase: CalendarPhase.leagueYear,
     description: 'Beginning of the new league year.',
@@ -35,6 +38,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 0,
   },
   {
+    key: CalendarKey.ownFreeAgentNegotiations,
     title: 'Negotiations With Own Free Agents Begin',
     phase: CalendarPhase.freeAgency,
     description:
@@ -44,6 +48,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 0,
   },
   {
+    key: CalendarKey.teamOptionDeadline,
     title: 'Player & Team Option Deadline',
     phase: CalendarPhase.contracts,
     description:
@@ -63,6 +68,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     displayLabel: 'Late June',
   },
   {
+    key: CalendarKey.draftDay,
     title: 'Fantasy Rookie Draft Begins',
     phase: CalendarPhase.draft,
     description: "The league's fantasy rookie draft begins.",
@@ -79,6 +85,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 0,
   },
   {
+    key: CalendarKey.qualifyingOfferDeadline,
     title: 'Qualifying Offer Deadline',
     phase: CalendarPhase.contracts,
     description:
@@ -88,6 +95,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 0,
   },
   {
+    key: CalendarKey.freeAgencyStart,
     title: 'Fantasy Free Agency Begins',
     phase: CalendarPhase.freeAgency,
     description: 'Teams may officially sign free agents.',
@@ -104,6 +112,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 0,
   },
   {
+    key: CalendarKey.veteranExtensionDeadline,
     title: 'Veteran Contract Extension Deadline',
     phase: CalendarPhase.contracts,
     description: 'Last day to sign eligible veteran contract extensions.',
@@ -112,6 +121,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 0,
   },
   {
+    key: CalendarKey.rookieExtensionDeadline,
     title: 'Rookie Scale Extension Deadline',
     phase: CalendarPhase.contracts,
     description: 'Last day to sign eligible rookie scale extensions.',
@@ -120,6 +130,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 0,
   },
   {
+    key: CalendarKey.regularSeasonStart,
     title: 'Start of Regular Season',
     phase: CalendarPhase.season,
     description: 'Beginning of the regular season.',
@@ -128,6 +139,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 0,
   },
   {
+    key: CalendarKey.newSigningTradeDate,
     title: 'Trade Eligibility Date',
     phase: CalendarPhase.trades,
     description: 'Most offseason contracts become eligible for trade.',
@@ -145,6 +157,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 1,
   },
   {
+    key: CalendarKey.tradeDeadline,
     title: 'Fantasy Trade Deadline',
     phase: CalendarPhase.trades,
     description: 'Last day to complete trades for the season.',
@@ -161,6 +174,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 1,
   },
   {
+    key: CalendarKey.finalsEnd,
     title: 'End of Fantasy Playoffs / Season',
     phase: CalendarPhase.playoffs,
     description: 'Final day of the fantasy playoffs and season.',
@@ -178,7 +192,78 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     endMonth: 4,
     endDay: 18,
   },
+  // V6 — dates the contract action menu needs that the calendar did not have.
+  // The client wrote them against the NBA's calendar (June 29, July 13...);
+  // this league's offseason runs on its own dates, so the ones tied to the
+  // qualifying offer deadline and free agency sit relative to those here.
+  {
+    key: CalendarKey.freeAgencyMoratorium,
+    title: 'Free Agency Moratorium',
+    // Not the freeAgency phase: free agency reads that phase as open.
+    phase: CalendarPhase.offseason,
+    description:
+      'Teams may agree to terms but not sign. Trading is closed until it ends.',
+    month: 7,
+    day: 17,
+    yearOffset: 0,
+    endMonth: 7,
+    endDay: 18,
+  },
+  {
+    key: CalendarKey.qualifyingOfferWithdrawDeadline,
+    title: 'Qualifying Offer Withdrawal Deadline',
+    phase: CalendarPhase.contracts,
+    description:
+      'Last day a team may withdraw a qualifying offer, unless the player has accepted it or signed an offer sheet.',
+    month: 7,
+    day: 30,
+    yearOffset: 0,
+  },
+  {
+    key: CalendarKey.rookieOptionDeadline,
+    title: 'Rookie Scale Team Option Deadline',
+    phase: CalendarPhase.contracts,
+    description:
+      'Last day to exercise or decline 3rd and 4th year rookie scale team options. An option left undecided is declined.',
+    month: 10,
+    day: 31,
+    yearOffset: 0,
+  },
+  {
+    key: CalendarKey.dpeApplicationDeadline,
+    title: 'Disabled Player Exception Application Deadline',
+    phase: CalendarPhase.contracts,
+    description: 'Last day a team may apply for a Disabled Player Exception.',
+    month: 1,
+    day: 15,
+    yearOffset: 1,
+  },
+  {
+    key: CalendarKey.dpeUseDeadline,
+    title: 'Disabled Player Exception Use Deadline',
+    phase: CalendarPhase.contracts,
+    description: 'Last day an approved Disabled Player Exception may be used.',
+    month: 3,
+    day: 10,
+    yearOffset: 1,
+  },
+  {
+    key: CalendarKey.regularSeasonEnd,
+    title: 'End of Regular Season',
+    phase: CalendarPhase.season,
+    description:
+      'Last day of the regular season. Two-way contracts can be converted until this day.',
+    month: 3,
+    day: 14,
+    yearOffset: 1,
+  },
 ];
+
+/** The template entry behind each rule date, for backfilling a season. */
+export const RULE_DATE_TEMPLATES = DEFAULT_CALENDAR_TEMPLATE.filter(
+  (entry): entry is TCalendarTemplateEntry & { key: CalendarKey } =>
+    !!entry.key,
+);
 
 // "2026-27" -> 2026. Anything unexpected falls back to the current year so a
 // league is never left without a calendar.
@@ -208,6 +293,7 @@ export const buildDefaultCalendar = (season: string) => {
 
     return {
       season,
+      key: entry.key ?? null,
       title: entry.title,
       phase: entry.phase,
       description: entry.description,

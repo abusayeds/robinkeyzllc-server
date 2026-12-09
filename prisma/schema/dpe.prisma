@@ -1,0 +1,65 @@
+// V6 Part 4 — a team's request for a Disabled Player Exception, and, once the
+// commissioner approves it, the exception itself.
+//
+// Rules 9.7-9.12. The owner applies for a player expected to miss the rest of
+// the regular season; a commissioner approves or denies it. An approved
+// exception is worth the lesser of 50% of the injured player's salary or the
+// Non-Taxpayer MLE, is used once, and expires on the league calendar's use
+// deadline (default March 10). One table for both, because the request is the
+// exception's history: who asked, why, who decided and what it was used for.
+model DisabledPlayerException {
+  id             Int @id @default(autoincrement())
+  leagueId       Int
+  teamId         Int
+  leaguePlayerId Int
+
+  // The league year the injury and the exception belong to.
+  seasonStartYear Int
+
+  // What the team wrote about the injury.
+  injuryDetails String
+  // When he was hurt. After a denial a team may ask again only for a new
+  // injury, which is one that happened after the denied one.
+  injuryDate    DateTime @db.Date
+
+  // His salary this season and the exception it gives, worked out when the
+  // request is made and again when it is approved.
+  playerSalary Int
+  amount       Int
+
+  status DpeStatus @default(pending)
+
+  requestedById Int
+  // The commissioner's optional note to the team.
+  note          String?
+  decidedById   Int?
+  decidedAt     DateTime?
+
+  // Set on approval from the calendar's use deadline.
+  expiresAt DateTime?
+
+  // Set when it is spent. A Disabled Player Exception is used once, on one
+  // player (Rule 9.10).
+  usedAt         DateTime?
+  usedContractId Int?
+  usedFor        String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  league       League       @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  team         Team         @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  leaguePlayer LeaguePlayer @relation(fields: [leaguePlayerId], references: [id], onDelete: Cascade)
+  requestedBy  User         @relation("dpeRequested", fields: [requestedById], references: [id], onDelete: Restrict)
+  decidedBy    User?        @relation("dpeDecided", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@index([leagueId, status])
+  @@index([teamId, seasonStartYear])
+  @@index([leaguePlayerId])
+}
+
+enum DpeStatus {
+  pending
+  approved
+  denied
+}

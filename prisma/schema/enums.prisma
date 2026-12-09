@@ -129,6 +129,28 @@ enum CalendarPhase {
   offseason
 }
 
+// V6 — the calendar dates the contract action menu and its rules read.
+enum CalendarKey {
+  leagueYearStart
+  ownFreeAgentNegotiations
+  teamOptionDeadline
+  draftDay
+  qualifyingOfferDeadline
+  freeAgencyMoratorium
+  freeAgencyStart
+  qualifyingOfferWithdrawDeadline
+  veteranExtensionDeadline
+  rookieExtensionDeadline
+  regularSeasonStart
+  rookieOptionDeadline
+  newSigningTradeDate
+  dpeApplicationDeadline
+  tradeDeadline
+  dpeUseDeadline
+  regularSeasonEnd
+  finalsEnd
+}
+
 enum LeagueInviteStatus {
   pending
   accepted
@@ -174,6 +196,9 @@ enum SignedVia {
   roomMle
   biAnnualException
   disabledPlayerException
+  // V6 3.12 — Rule 11.2 and Rule 11.11: rookies sign without cap room.
+  rookieScale
+  secondRoundPickException
 }
 
 enum ContractOptionType {
@@ -215,6 +240,8 @@ enum ImportRowType {
 
 enum FreeAgencyOfferStatus {
   pending
+  // V6 3.11 — an offer sheet the player signed, waiting on the match window.
+  awaitingMatch
   accepted
   declined
   withdrawn
@@ -390,4 +417,24 @@ enum CapHoldRule {
 enum CapHoldLimit {
   minimum
   maximum
+}
+
+// V6 3.5 — a team option, exercised or declined.
+enum OptionDecision {
+  exercised
+  declined
+}
+
+// V6 3.6 — where a qualifying offer stands.
+enum QualifyingOfferStatus {
+  extended
+  withdrawn
+  accepted
+}
+
+// V6 3.11 — how an offer sheet's match window ended.
+enum OfferSheetDecision {
+  matched
+  declined
+  lapsed
 }

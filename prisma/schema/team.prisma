@@ -37,6 +37,7 @@ model Team {
   tradeAssetsOut    TradeAsset[]      @relation("tradeAssetsOut")
   tradeAssetsIn     TradeAsset[]      @relation("tradeAssetsIn")
   tradeExceptions   TradeException[]
+  disabledPlayerExceptions DisabledPlayerException[]
   tradeBlockEntries TradeBlockEntry[]
   recordEntries     TeamRecordEntry[]
   taxSeasons        TeamTaxSeason[]

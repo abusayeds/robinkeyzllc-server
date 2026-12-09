@@ -24,6 +24,8 @@ import { NbaModule } from './modules/nba/nba.module';
 import { TradeModule } from './modules/trade/trade.module';
 import { CapModule } from './modules/cap/cap.module';
 import { DraftModule } from './modules/draft/draft.module';
+import { DpeModule } from './modules/dpe/dpe.module';
+import { ContractActionsModule } from './modules/contract-actions/contract-actions.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
 import { ScoringModule } from './modules/scoring/scoring.module';
 import { TransactionsModule } from './modules/transactions/transactions.module';
@@ -60,6 +62,8 @@ import { TaxHistoryModule } from './modules/tax-history/tax-history.module';
     NbaModule,
     TradeModule,
     DraftModule,
+    DpeModule,
+    ContractActionsModule,
     DashboardModule,
     ScoringModule,
     TransactionsModule,

@@ -15,6 +15,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
 import { NewsPublisher } from '../news/news.publisher';
+import { ContractActionsService } from '../contract-actions/contract-actions.service';
 import { birdRightsOf } from '../free-agency/free-agency.rules';
 import {
   extensionLimits,
@@ -45,6 +46,7 @@ export class ExtensionService {
     private readonly prisma: PrismaService,
     private readonly capService: CapService,
     private readonly news: NewsPublisher,
+    private readonly contractActions: ContractActionsService,
   ) {}
 
   /** The limits the offer screen draws, with the reason it cannot be offered. */
@@ -259,6 +261,16 @@ export class ExtensionService {
     if (row.status !== LeaguePlayerStatus.rostered) {
       return blocked(`${playerName} is not on the active roster.`);
     }
+
+    // V6 3.4 — the rookie and veteran eligibility dates, read from the same
+    // rules as the Contracts page menu.
+    const windowProblem = await this.contractActions.blockedReason(
+      leagueId,
+      teamId,
+      leaguePlayerId,
+      'extension',
+    );
+    if (windowProblem) return blocked(windowProblem);
 
     // An extension already signed is itself an active contract, so the player
     // now has two and cannot have a third stacked on top.

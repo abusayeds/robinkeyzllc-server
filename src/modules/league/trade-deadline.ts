@@ -1,4 +1,4 @@
-import { CalendarPhase } from '@prisma/client';
+import { CalendarKey, CalendarPhase } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service';
 
 export type TradeDeadline = {
@@ -23,12 +23,14 @@ export async function findTradeDeadline(
 ): Promise<TradeDeadline | null> {
   const events = await prisma.leagueCalendarEvent.findMany({
     where: { leagueId, season, phase: CalendarPhase.trades },
-    select: { title: true, startDate: true, endDate: true },
+    select: { key: true, title: true, startDate: true, endDate: true },
     orderBy: { startDate: 'asc' },
   });
   if (events.length === 0) return null;
 
+  // V6 — the date keyed as the trade deadline wins over any title.
   return (
+    events.find((event) => event.key === CalendarKey.tradeDeadline) ??
     events.find((event) => /deadline/i.test(event.title)) ??
     events[events.length - 1]
   );

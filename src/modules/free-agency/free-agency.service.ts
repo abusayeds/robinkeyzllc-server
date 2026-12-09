@@ -1,4 +1,5 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { Cron, CronExpression } from '@nestjs/schedule';
 import {
   CalendarPhase,
   ContractSource,
@@ -8,7 +9,10 @@ import {
   LeaguePlayerStatus,
   NewsItemSource,
   NewsItemType,
+  NotificationType,
+  OfferSheetDecision,
   Prisma,
+  QualifyingOfferStatus,
   RosterSlotType,
   SignedVia,
 } from '@prisma/client';
@@ -17,6 +21,8 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
 import { CapHoldService } from '../cap/cap-hold.service';
+import { DpeService } from '../dpe/dpe.service';
+import { NotificationService } from '../notification/notification.service';
 import { TaxHistoryService } from '../cap/tax-history.service';
 import { TIER_LABEL, tierFor, toolsFor } from '../cap/cap.tiers';
 import {
@@ -51,6 +57,11 @@ const OFFER_SELECT = {
   checks: true,
   expiresAt: true,
   respondedAt: true,
+  isOfferSheet: true,
+  matchTeamId: true,
+  sheetSignedAt: true,
+  matchDeadline: true,
+  matchDecision: true,
   createdAt: true,
   team: {
     select: { id: true, name: true, abbr: true, color: true, logo: true },
@@ -69,6 +80,9 @@ const OFFER_SELECT = {
     },
   },
 } satisfies Prisma.FreeAgencyOfferSelect;
+
+/** V6 3.11 — the original team's match window on a signed offer sheet. */
+const MATCH_WINDOW_HOURS = 48;
 
 type OfferRow = Prisma.FreeAgencyOfferGetPayload<{
   select: typeof OFFER_SELECT;
@@ -175,6 +189,8 @@ export class FreeAgencyService {
     private readonly news: NewsPublisher,
     private readonly playerStats: PlayerStatsService,
     private readonly capHolds: CapHoldService,
+    private readonly dpe: DpeService,
+    private readonly notifications: NotificationService,
   ) {}
 
   /**
@@ -385,11 +401,29 @@ export class FreeAgencyService {
       terms.firstYearSalary,
     );
 
+    // V6 3.11 — an offer to another team's restricted free agent is an offer
+    // sheet, which that team may match.
+    const rfaTeamId = await this.restrictedTeamOf(target.id);
+    const isOfferSheet = rfaTeamId !== null && rfaTeamId !== teamId;
+    const matchTeamId = isOfferSheet ? rfaTeamId : null;
+
     const context = await this.contextFor(leagueId, teamId, league);
     const checks = checkOffer(terms, {
       ...context,
       playerIsFree: target.status !== LeaguePlayerStatus.rostered,
     });
+
+    // V6 Part 4 / Rule 9.10 — a signing named as a Disabled Player Exception
+    // needs an approved one that covers it: one year, within its amount,
+    // before it expires, not used.
+    if (terms.signedVia === SignedVia.disabledPlayerException) {
+      const pick = await this.dpe.pickForSigning(leagueId, teamId, terms);
+      checks.push({
+        label: 'Disabled Player Exception covers it',
+        pass: pick.id !== null,
+        detail: pick.problem ?? undefined,
+      });
+    }
 
     const offer = await this.prisma.freeAgencyOffer.upsert({
       where: {
@@ -410,6 +444,8 @@ export class FreeAgencyService {
         guaranteedAmounts,
         checks: checks as unknown as Prisma.InputJsonValue,
         expiresAt: payload.expiresAt ? new Date(payload.expiresAt) : null,
+        isOfferSheet,
+        matchTeamId,
       },
       update: {
         offeredById: userId,
@@ -429,6 +465,8 @@ export class FreeAgencyService {
         respondedAt: null,
         checks: checks as unknown as Prisma.InputJsonValue,
         expiresAt: payload.expiresAt ? new Date(payload.expiresAt) : null,
+        isOfferSheet,
+        matchTeamId,
       },
       select: OFFER_SELECT,
     });
@@ -482,14 +520,43 @@ export class FreeAgencyService {
    * contract, the roster move and every rival offer settle together or not at
    * all.
    */
-  async accept(leagueId: number, offerId: number) {
+  async accept(
+    leagueId: number,
+    offerId: number,
+    // V6 3.11 — how an offer sheet's match window ended. Set only by the
+    // offer sheet paths; a plain accept leaves it out.
+    sheet?: { decision: OfferSheetDecision },
+  ) {
     const offer = await this.findOffer(leagueId, offerId);
-    if (offer.status !== FreeAgencyOfferStatus.pending) {
+    const expected = sheet
+      ? FreeAgencyOfferStatus.awaitingMatch
+      : FreeAgencyOfferStatus.pending;
+    if (offer.status !== expected) {
       throw new AppError(
         HttpStatus.BAD_REQUEST,
-        'Only a pending offer can be accepted.',
+        sheet
+          ? 'This offer sheet is not waiting on a match.'
+          : 'Only a pending offer can be accepted.',
       );
     }
+
+    // V6 3.11 — the player signing an offer sheet does not sign the contract.
+    // His team has 48 hours to match it.
+    if (!sheet && offer.isOfferSheet && offer.matchTeamId) {
+      return this.startMatchWindow(leagueId, offer);
+    }
+
+    // Matching keeps him with his team on the offer sheet's terms, signed on
+    // his Bird rights rather than an exception.
+    const matched = sheet?.decision === OfferSheetDecision.matched;
+    const signingTeamId = matched ? offer.matchTeamId! : offer.teamId;
+    const signedVia = matched ? SignedVia.capSpace : offer.signedVia;
+    const signingTeam = matched
+      ? await this.prisma.team.findUniqueOrThrow({
+          where: { id: signingTeamId },
+          select: { id: true, name: true, abbr: true, logo: true },
+        })
+      : offer.team;
 
     const league = await this.leagueState(leagueId);
     const terms: OfferTerms = {
@@ -497,19 +564,32 @@ export class FreeAgencyService {
       firstYearSalary: offer.firstYearSalary,
       raisePct: offer.raisePct,
       contractType: offer.contractType,
-      signedVia: offer.signedVia,
+      signedVia,
     };
     const isTwoWay = offer.contractType === ContractType.twoWay;
     const seasons = offerSeasons(terms, league.seasonStartYear);
 
     await this.assertUnderReSignCeiling(
       leagueId,
-      offer.teamId,
+      signingTeamId,
       offer.leaguePlayerId,
       offer.firstYearSalary,
     );
 
     await this.prisma.$transaction(async (tx) => {
+      // V6 Part 4 — an exception is used once. Checked inside the transaction
+      // so two signings cannot spend the same one.
+      const dpe =
+        signedVia === SignedVia.disabledPlayerException
+          ? await this.dpe.pickForSigning(leagueId, signingTeamId, terms, tx)
+          : null;
+      if (dpe && dpe.id === null) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          dpe.problem ?? 'No Disabled Player Exception covers this signing.',
+        );
+      }
+
       // A free agent can hold an old, finished contract. It is marked inactive
       // rather than deleted, because the Previous Contracts tab reads it.
       await tx.contract.updateMany({
@@ -517,13 +597,13 @@ export class FreeAgencyService {
         data: { isActive: false },
       });
 
-      await tx.contract.create({
+      const signed = await tx.contract.create({
         data: {
           leagueId,
           leaguePlayerId: offer.leaguePlayerId,
-          teamId: offer.teamId,
+          teamId: signingTeamId,
           contractType: offer.contractType,
-          signedVia: offer.signedVia,
+          signedVia,
           source: ContractSource.signing,
           signedSeasonStartYear: league.seasonStartYear,
           startSeasonStartYear: seasons[0].seasonStartYear,
@@ -543,10 +623,19 @@ export class FreeAgencyService {
         },
       });
 
+      if (dpe?.id) {
+        await this.dpe.markUsed(
+          tx,
+          dpe.id,
+          signed.id,
+          `Signed ${offer.leaguePlayer.player.name}, 1 year at $${offer.firstYearSalary.toLocaleString('en-US')}`,
+        );
+      }
+
       await tx.leaguePlayer.update({
         where: { id: offer.leaguePlayerId },
         data: {
-          teamId: offer.teamId,
+          teamId: signingTeamId,
           status: LeaguePlayerStatus.rostered,
           slotType: isTwoWay ? RosterSlotType.twoWay : RosterSlotType.standard,
         },
@@ -562,6 +651,7 @@ export class FreeAgencyService {
         data: {
           status: FreeAgencyOfferStatus.accepted,
           respondedAt: new Date(),
+          ...(sheet ? { matchDecision: sheet.decision } : {}),
         },
       });
 
@@ -587,10 +677,10 @@ export class FreeAgencyService {
         sourceType: NewsItemSource.freeAgencyOffer,
         sourceId: offer.id,
         team: {
-          teamId: offer.team.id,
-          name: offer.team.name,
-          abbr: offer.team.abbr,
-          logo: offer.team.logo,
+          teamId: signingTeam.id,
+          name: signingTeam.name,
+          abbr: signingTeam.abbr,
+          logo: signingTeam.logo,
           // The payroll either side of a signing is not read here, so the
           // card hides that section rather than printing zeros.
           capBefore: null,
@@ -604,7 +694,9 @@ export class FreeAgencyService {
           throughSeasonStartYear:
             seasons[seasons.length - 1]?.seasonStartYear ?? null,
         },
-        summary: `${offer.years} ${offer.years === 1 ? 'year' : 'years'}, signed via ${offer.signedVia}.`,
+        summary: matched
+          ? `${offer.years} ${offer.years === 1 ? 'year' : 'years'}, offer sheet matched.`
+          : `${offer.years} ${offer.years === 1 ? 'year' : 'years'}, signed via ${signedVia}.`,
       });
     });
 
@@ -613,6 +705,364 @@ export class FreeAgencyService {
       select: OFFER_SELECT,
     });
     return this.toOffer(updated);
+  }
+
+  // ------------------------------------------------------------------
+  // V6 3.11 — offer sheets.
+  // ------------------------------------------------------------------
+
+  /**
+   * The team holding a restricted free agent: one whose rights it holds and
+   * whose qualifying offer stands. Null for anyone else.
+   */
+  async restrictedTeamOf(leaguePlayerId: number) {
+    const lp = await this.prisma.leaguePlayer.findUnique({
+      where: { id: leaguePlayerId },
+      select: { status: true, teamId: true },
+    });
+    if (!lp || lp.status !== LeaguePlayerStatus.rightsHeld || !lp.teamId) {
+      return null;
+    }
+    const last = await this.prisma.contract.findFirst({
+      where: { leaguePlayerId, teamId: lp.teamId, isActive: true },
+      orderBy: { endSeasonStartYear: 'desc' },
+      select: { rfaOnExpiry: true, qualifyingOfferStatus: true },
+    });
+    const restricted =
+      !!last &&
+      (last.qualifyingOfferStatus === QualifyingOfferStatus.extended ||
+        (last.qualifyingOfferStatus === null && last.rfaOnExpiry));
+    return restricted ? lp.teamId : null;
+  }
+
+  /** The player signed the offer sheet: his team now has 48 hours. */
+  private async startMatchWindow(leagueId: number, offer: OfferRow) {
+    const now = new Date();
+    const deadline = new Date(now.getTime() + MATCH_WINDOW_HOURS * 3_600_000);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.freeAgencyOffer.update({
+        where: { id: offer.id },
+        data: {
+          status: FreeAgencyOfferStatus.awaitingMatch,
+          sheetSignedAt: now,
+          matchDeadline: deadline,
+          respondedAt: now,
+        },
+      });
+      // He signed this one, so no other offer can be accepted on him.
+      await tx.freeAgencyOffer.updateMany({
+        where: {
+          leaguePlayerId: offer.leaguePlayerId,
+          status: FreeAgencyOfferStatus.pending,
+          id: { not: offer.id },
+        },
+        data: { status: FreeAgencyOfferStatus.declined, respondedAt: now },
+      });
+    });
+
+    const holders = await this.prisma.teamMember.findMany({
+      where: { teamId: offer.matchTeamId!, leagueId },
+      select: { userId: true },
+    });
+    await this.notifications.notifyMany(
+      holders.map((h) => ({
+        userId: h.userId,
+        leagueId,
+        type: NotificationType.freeAgency,
+        title: 'Offer sheet to match',
+        detail: `${offer.leaguePlayer.player.name} signed an offer sheet with ${offer.team.name}: ${offer.years} year${offer.years === 1 ? '' : 's'} from $${offer.firstYearSalary.toLocaleString('en-US')}. You have 48 hours to match it.`,
+        link: '/my-team/contracts',
+      })),
+    );
+
+    const updated = await this.prisma.freeAgencyOffer.findUniqueOrThrow({
+      where: { id: offer.id },
+      select: OFFER_SELECT,
+    });
+    return this.toOffer(updated);
+  }
+
+  /**
+   * What would stop the original team matching: the hard cap. Matching puts
+   * the offer sheet's first-year salary on its books in place of his hold,
+   * and cap holds do not count toward a hard cap. Null when it may match.
+   */
+  async matchProblem(leagueId: number, offerId: number) {
+    const offer = await this.findOffer(leagueId, offerId);
+    if (!offer.matchTeamId) return null;
+    const league = await this.leagueState(leagueId);
+    const context = await this.contextFor(leagueId, offer.matchTeamId, league);
+    if (!context.hardCapEnabled || context.hardCapThreshold === null) {
+      return null;
+    }
+    const after = context.committed - context.capHolds + offer.firstYearSalary;
+    return after > context.hardCapThreshold
+      ? `Matching puts the team $${(after - context.hardCapThreshold).toLocaleString('en-US')} over the $${context.hardCapThreshold.toLocaleString('en-US')} hard cap.`
+      : null;
+  }
+
+  /** The offer sheet waiting on a team's answer, with its cap impact. */
+  async offerSheetDetail(leagueId: number, offerId: number) {
+    const offer = await this.findOffer(leagueId, offerId);
+    if (
+      offer.status !== FreeAgencyOfferStatus.awaitingMatch ||
+      !offer.matchTeamId
+    ) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'This offer sheet is not waiting on a match.',
+      );
+    }
+    const league = await this.leagueState(leagueId);
+    const context = await this.contextFor(leagueId, offer.matchTeamId, league);
+    const hold = await this.prisma.capHold.findFirst({
+      where: {
+        leaguePlayerId: offer.leaguePlayerId,
+        teamId: offer.matchTeamId,
+        seasonStartYear: league.seasonStartYear,
+      },
+      select: { amount: true },
+    });
+    const holdAmount = hold?.amount ?? 0;
+    const terms: OfferTerms = {
+      years: offer.years,
+      firstYearSalary: offer.firstYearSalary,
+      raisePct: offer.raisePct,
+      contractType: offer.contractType,
+      signedVia: offer.signedVia,
+    };
+    const capRoomBefore = context.salaryCap - context.committed;
+    // Matching replaces his cap hold with the contract.
+    const capRoomAfter = capRoomBefore + holdAmount - offer.firstYearSalary;
+    return {
+      offer: this.toOffer(offer),
+      seasons: offerSeasons(terms, league.seasonStartYear),
+      capHold: holdAmount,
+      capRoomBefore,
+      capRoomAfter,
+      hardCapProblem: await this.matchProblem(leagueId, offerId),
+    };
+  }
+
+  /** Match or Decline, from the original team's owner. */
+  async respondToOfferSheet(
+    leagueId: number,
+    offerId: number,
+    userId: number,
+    match: boolean,
+  ) {
+    const offer = await this.findOffer(leagueId, offerId);
+    if (
+      offer.status !== FreeAgencyOfferStatus.awaitingMatch ||
+      !offer.matchTeamId
+    ) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'This offer sheet is not waiting on a match.',
+      );
+    }
+    const holder = await this.prisma.teamMember.findFirst({
+      where: { teamId: offer.matchTeamId, userId, leagueId },
+      select: { id: true },
+    });
+    if (!holder) {
+      throw new AppError(
+        HttpStatus.FORBIDDEN,
+        "Only the owner or co-owner of the player's team can answer an offer sheet.",
+      );
+    }
+    if (offer.matchDeadline && offer.matchDeadline <= new Date()) {
+      await this.lapseOfferSheets(leagueId);
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'The 48-hour match window has closed.',
+      );
+    }
+    if (match) {
+      const problem = await this.matchProblem(leagueId, offerId);
+      if (problem) throw new AppError(HttpStatus.BAD_REQUEST, problem);
+    }
+    return this.accept(leagueId, offerId, {
+      decision: match
+        ? OfferSheetDecision.matched
+        : OfferSheetDecision.declined,
+    });
+  }
+
+  /**
+   * V6 3.7 — Convert to Standard Contract. The team offers its own two-way
+   * player a standard contract on the free agency offer form; the same rules
+   * as any signing apply (cap room or an exception, the minimum and maximum,
+   * a standard roster spot, the hard cap), and it takes effect at once.
+   */
+  async convertTwoWay(
+    leagueId: number,
+    teamId: number,
+    leaguePlayerId: number,
+    payload: SubmitOfferDto,
+  ) {
+    const league = await this.leagueState(leagueId);
+    const lp = await this.prisma.leaguePlayer.findFirst({
+      where: { id: leaguePlayerId, leagueId, teamId },
+      select: {
+        id: true,
+        status: true,
+        slotType: true,
+        player: { select: { name: true, position: true } },
+        contracts: {
+          where: { isActive: true },
+          select: { id: true, contractType: true },
+        },
+      },
+    });
+    const twoWay =
+      lp?.slotType === RosterSlotType.twoWay ||
+      lp?.contracts.some((c) => c.contractType === ContractType.twoWay);
+    if (!lp || lp.status !== LeaguePlayerStatus.rostered || !twoWay) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'Only a two-way player on your roster can be converted.',
+      );
+    }
+
+    const contractType =
+      payload.contractType && payload.contractType !== ContractType.twoWay
+        ? payload.contractType
+        : ContractType.standard;
+    const terms: OfferTerms = {
+      years: payload.years,
+      firstYearSalary: payload.firstYearSalary,
+      raisePct: payload.raisePct ?? 0,
+      contractType,
+      signedVia: payload.signedVia ?? SignedVia.capSpace,
+    };
+    const context = await this.contextFor(leagueId, teamId, league);
+    const checks = checkOffer(terms, {
+      ...context,
+      // He is this team's already, so availability and the free agency
+      // window do not apply to converting him.
+      playerIsFree: true,
+      windowOpen: true,
+    });
+    if (terms.signedVia === SignedVia.disabledPlayerException) {
+      const pick = await this.dpe.pickForSigning(leagueId, teamId, terms);
+      checks.push({
+        label: 'Disabled Player Exception covers it',
+        pass: pick.id !== null,
+        detail: pick.problem ?? undefined,
+      });
+    }
+    const failed = checks.filter((check) => !check.pass);
+    if (failed.length > 0) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        `${failed[0].label}: ${failed[0].detail ?? 'not met'}`,
+      );
+    }
+
+    const seasons = offerSeasons(terms, league.seasonStartYear);
+    const team = await this.prisma.team.findUniqueOrThrow({
+      where: { id: teamId },
+      select: { id: true, name: true, abbr: true, logo: true },
+    });
+    const finalYearOption = payload.finalYearOption ?? null;
+    const guaranteedAmounts = partialGuarantees(
+      terms,
+      payload.guaranteedAmounts,
+      league.seasonStartYear,
+    );
+
+    await this.prisma.$transaction(async (tx) => {
+      const dpe =
+        terms.signedVia === SignedVia.disabledPlayerException
+          ? await this.dpe.pickForSigning(leagueId, teamId, terms, tx)
+          : null;
+      await tx.contract.updateMany({
+        where: { leaguePlayerId, isActive: true },
+        data: { isActive: false },
+      });
+      const signed = await tx.contract.create({
+        data: {
+          leagueId,
+          leaguePlayerId,
+          teamId,
+          contractType,
+          signedVia: terms.signedVia,
+          source: ContractSource.signing,
+          signedSeasonStartYear: league.seasonStartYear,
+          startSeasonStartYear: seasons[0].seasonStartYear,
+          endSeasonStartYear: seasons[seasons.length - 1].seasonStartYear,
+          years: {
+            create: seasons.map((season, index) => ({
+              seasonStartYear: season.seasonStartYear,
+              salary: season.salary,
+              capHit: season.salary,
+              optionType: index === seasons.length - 1 ? finalYearOption : null,
+              ...guaranteeForSeason({ contractType, guaranteedAmounts }, index),
+            })),
+          },
+        },
+      });
+      if (dpe?.id) {
+        await this.dpe.markUsed(
+          tx,
+          dpe.id,
+          signed.id,
+          `Converted ${lp.player.name} to a standard contract`,
+        );
+      }
+      await tx.leaguePlayer.update({
+        where: { id: leaguePlayerId },
+        data: { slotType: RosterSlotType.standard },
+      });
+      await this.news.publishPlayerMove(tx, {
+        leagueId,
+        type: NewsItemType.signing,
+        sourceType: NewsItemSource.freeAgencyOffer,
+        sourceId: signed.id,
+        team: {
+          teamId: team.id,
+          name: team.name,
+          abbr: team.abbr,
+          logo: team.logo,
+          capBefore: null,
+          capAfter: null,
+          salaryCap: null,
+        },
+        player: {
+          name: lp.player.name,
+          position: lp.player.position,
+          salary: terms.firstYearSalary,
+          throughSeasonStartYear: seasons[seasons.length - 1].seasonStartYear,
+        },
+        summary: `Converted from a two-way to a standard contract, ${terms.years} ${terms.years === 1 ? 'year' : 'years'}.`,
+      });
+    });
+
+    return { converted: true, checks };
+  }
+
+  /**
+   * With no answer inside 48 hours the player joins the team that made the
+   * offer. Run hourly, and whenever a league's menu or offers are read.
+   */
+  @Cron(CronExpression.EVERY_10_MINUTES, { name: 'offer-sheet-lapse' })
+  async lapseOfferSheets(leagueId?: number) {
+    const due = await this.prisma.freeAgencyOffer.findMany({
+      where: {
+        ...(leagueId ? { leagueId } : {}),
+        status: FreeAgencyOfferStatus.awaitingMatch,
+        matchDeadline: { lte: new Date() },
+      },
+      select: { id: true, leagueId: true },
+    });
+    for (const row of due) {
+      await this.accept(row.leagueId, row.id, {
+        decision: OfferSheetDecision.lapsed,
+      }).catch(() => undefined);
+    }
+    return { lapsed: due.length };
   }
 
   /**
@@ -1058,6 +1508,12 @@ export class FreeAgencyService {
       contractType: row.contractType,
       signedVia: row.signedVia,
       rank: row.rank,
+      // V6 3.11 — an offer sheet and its match window.
+      isOfferSheet: row.isOfferSheet,
+      matchTeamId: row.matchTeamId,
+      sheetSignedAt: row.sheetSignedAt,
+      matchDeadline: row.matchDeadline,
+      matchDecision: row.matchDecision,
       totalValue: offerTotalValue(terms),
       // The per-season figures the offer works out to, so the screen never has
       // to repeat the raise arithmetic and get a different answer.

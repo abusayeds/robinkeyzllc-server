@@ -21,6 +21,7 @@ model League {
   teamRecords       TeamRecordEntry[]
   settings          LeagueSettings?
   calendarEvents    LeagueCalendarEvent[]
+  disabledPlayerExceptions DisabledPlayerException[]
   notifications     Notification[]
   invites           LeagueInvite[]
   leaguePlayers     LeaguePlayer[]

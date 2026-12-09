@@ -28,4 +28,6 @@ model User {
   tradeBlockListings    TradeBlockEntry[] @relation("tradeBlockListings")
   teamRecordEdits       TeamRecordEntry[]
   draftPickEvents       DraftPickEvent[]
+  dpeRequested          DisabledPlayerException[] @relation("dpeRequested")
+  dpeDecided            DisabledPlayerException[] @relation("dpeDecided")
 }

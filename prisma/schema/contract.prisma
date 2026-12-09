@@ -48,6 +48,7 @@ model LeaguePlayer {
   birdRightsTeam  Team?             @relation("birdRights", fields: [birdRightsTeamId], references: [id], onDelete: SetNull)
   contracts       Contract[]
   capHolds        CapHold[]
+  disabledPlayerExceptions DisabledPlayerException[]
   faOffers        FreeAgencyOffer[]
   tradeAssets     TradeAsset[]
   tradeBlockEntry TradeBlockEntry?
@@ -94,6 +95,18 @@ model Contract {
   // team may re-sign him for. Written by the Decline Team Option action.
   declinedOptionAmount Int?
 
+  // V6 3.6 — the qualifying offer the team extended on this, his expiring
+  // contract, which makes him a restricted free agent. An import's QO cell
+  // sets rfaOnExpiry without a status; that reads as extended.
+  qualifyingOfferStatus QualifyingOfferStatus?
+  qualifyingOfferAmount Int?
+  qualifyingOfferAt     DateTime?
+
+  // V6 3.12 — the draft slot a rookie contract was signed from. A first-round
+  // pick's qualifying offer is his slot's QO % of Year 1 (Rule 11.7).
+  draftRound Int?
+  draftPick  Int?
+
   isActive Boolean @default(true)
 
   createdAt DateTime @default(now())
@@ -129,6 +142,12 @@ model ContractYear {
   // Only meaningful when guaranteeType is partial — the second number in a
   // "2100000 PG 500000" cell.
   guaranteedAmount Int?
+
+  // V6 3.5 — the team's answer to a team option on this season. Null while
+  // undecided; an option left undecided at its deadline is declined.
+  optionDecision    OptionDecision?
+  optionDecidedAt   DateTime?
+  optionAutoDecided Boolean         @default(false)
 
   contract Contract @relation(fields: [contractId], references: [id], onDelete: Cascade)
 

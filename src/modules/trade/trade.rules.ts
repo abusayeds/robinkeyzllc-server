@@ -488,12 +488,14 @@ export function checkTrade(
       teamId: null,
       teamAbbr: null,
       code: 'deadline',
-      label: 'The trade deadline has passed',
+      // V6 3.3 — closed from the deadline until the day after the Finals,
+      // and during the free agency moratorium.
+      label: 'Trading is closed',
       pass: false,
       severity: 'blocking',
       detail: context.deadlineLabel
-        ? `The deadline (${context.deadlineLabel}) has passed.`
-        : 'The deadline has passed.',
+        ? `Trading is closed: ${context.deadlineLabel}.`
+        : 'The trade deadline has passed.',
     });
   } else {
     checks.push({

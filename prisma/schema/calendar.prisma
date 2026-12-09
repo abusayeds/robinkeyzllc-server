@@ -20,11 +20,18 @@ model LeagueCalendarEvent {
   // Tip-off style time of day, kept as text because only some events have one.
   time          String?
 
+  // V6 — set on the dates the contract rules read (trade deadline, option
+  // deadlines, the disabled player exception dates...). The commissioner can
+  // move these dates but not delete them, and the rules find them by key
+  // rather than by title.
+  key CalendarKey?
+
   isDefault Boolean  @default(false)
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
 
+  @@unique([leagueId, season, key])
   @@index([leagueId, season, startDate])
 }

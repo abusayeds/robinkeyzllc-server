@@ -1,5 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
+  DpeStatus,
   FreeAgencyOfferStatus,
   LeagueInviteStatus,
   LeaguePlayerStatus,
@@ -87,6 +88,7 @@ export class OverviewService {
       tradesAwaitingApproval,
       upcoming,
       calendarCount,
+      pendingDpeRequests,
     ] = await Promise.all([
       this.prisma.team.findMany({
         where: { leagueId },
@@ -151,6 +153,9 @@ export class OverviewService {
       }),
       this.prisma.leagueCalendarEvent.count({
         where: { leagueId, season: league.season },
+      }),
+      this.prisma.disabledPlayerException.count({
+        where: { leagueId, status: DpeStatus.pending },
       }),
     ]);
 
@@ -306,6 +311,12 @@ export class OverviewService {
         pendingInvites,
         pendingOffers,
         tradesAwaitingApproval,
+        // V6 Part 4 — Disabled Player Exception requests waiting on a
+        // commissioner.
+        pendingDpeRequests,
+        // The Action Center badge: the items a commissioner approves or
+        // denies right there.
+        actionCenterCount: tradesAwaitingApproval + pendingDpeRequests,
         teamsWithoutOwner: totals.filter((team) => !team.hasOwner).length,
         overRoster: overRoster.map((team) => ({
           id: team.id,

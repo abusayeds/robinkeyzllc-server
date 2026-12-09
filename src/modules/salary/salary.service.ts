@@ -11,6 +11,7 @@ import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
+import { DpeService } from '../dpe/dpe.service';
 import { CapHoldService } from '../cap/cap-hold.service';
 import { tierFor, toolsFor, TIER, TIER_LABEL } from '../cap/cap.tiers';
 import type { EffectiveCap } from '../cap/cap.service';
@@ -180,6 +181,7 @@ export class SalaryService {
     private readonly capService: CapService,
     private readonly taxHistory: TaxHistoryService,
     private readonly capHolds: CapHoldService,
+    private readonly dpe: DpeService,
   ) {}
 
   /**
@@ -630,6 +632,20 @@ export class SalaryService {
     // on Tax Days that have not happened, so it is applied to this one only.
     const history = await this.taxHistory.forTeam(leagueId, teamId, first);
 
+    // V6 Part 4 — approved Disabled Player Exceptions the team has not used,
+    // listed with this season's exceptions until they expire.
+    const disabledPlayer = (await this.dpe.available(leagueId, teamId)).map(
+      (row) => ({
+        key: `dpe-${row.id}`,
+        label: `Disabled Player Exception (${row.leaguePlayer.player.name})`,
+        amount: row.amount,
+        available: true,
+        why: null,
+        blockedBy: null,
+        expiresAt: row.expiresAt,
+      }),
+    );
+
     // Article 2 holds a cap per league year, so every season is measured
     // against its own rather than all of them against today's.
     const capBySeason = new Map(
@@ -812,12 +828,15 @@ export class SalaryService {
           // season. Nothing is deducted for an exception already spent:
           // that ledger is Article 9, which is not built.
           exceptions: lines
-            ? exceptionsFor(
-                lines,
-                committed,
-                seasonStartYear === first && history.isRepeater,
-                capHolds,
-              )
+            ? [
+                ...exceptionsFor(
+                  lines,
+                  committed,
+                  seasonStartYear === first && history.isRepeater,
+                  capHolds,
+                ),
+                ...(seasonStartYear === first ? disabledPlayer : []),
+              ]
             : [],
         };
       }),

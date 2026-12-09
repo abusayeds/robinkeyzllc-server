@@ -28,6 +28,9 @@ import {
   readSignedVia,
   RowIssue,
   seasonLabel,
+  findRecordIssues,
+  recordText,
+  teamRecordsOf,
 } from './import.rows';
 
 /** How many future seasons the generated template offers, per the client's example. */
@@ -74,9 +77,15 @@ export class ImportService {
     const resolved = await this.resolveRows(leagueId, classified);
 
     const crossRow = findCrossRowIssues(resolved);
+    // Dynamic FA §17: bad or conflicting Previous Records.
+    const recordIssues = findRecordIssues(resolved);
     const rows = resolved.map((row) => ({
       ...row,
-      issues: [...row.issues, ...(crossRow.get(row.lineNumber) ?? [])],
+      issues: [
+        ...row.issues,
+        ...(crossRow.get(row.lineNumber) ?? []),
+        ...(recordIssues.get(row.lineNumber) ?? []),
+      ],
     }));
 
     const seasonStartYear = file.seasons[0];
@@ -107,6 +116,7 @@ export class ImportService {
               rawContractType: row.contractType || null,
               rawSignedVia: row.signedVia || null,
               rawSignedSeason: row.signedSeason || null,
+              rawPreviousRecord: row.previousRecord?.trim() || null,
               rawSeasons: row.seasons as Prisma.InputJsonValue,
               rowType: row.rowType,
               matchStatus: row.matchStatus,
@@ -150,9 +160,31 @@ export class ImportService {
         this.issuesOf(row.issues).length > 0,
     ).length;
 
+    // Dynamic FA §17: last season's records, and the teams still missing one
+    // (without a record for every team, team strength is 100% roster).
+    const records = teamRecordsOf(batch.rows, isFreeAgentTeam);
+    const teams = await this.prisma.team.findMany({
+      where: { leagueId },
+      select: { id: true, name: true, abbr: true },
+      orderBy: { name: 'asc' },
+    });
+    const previousRecords = records.size
+      ? {
+          seasonStartYear: batch.seasonStartYear - 1,
+          teams: teams.map((t) => ({
+            team: t,
+            record: records.has(t.id) ? recordText(records.get(t.id)!) : null,
+          })),
+          missingTeams: teams
+            .filter((t) => !records.has(t.id))
+            .map((t) => t.name),
+        }
+      : null;
+
     return {
       ...batch,
       ignoredColumns,
+      previousRecords,
       // The one number the Confirm button is gated on.
       readyToConfirm: blocking === 0 && batch.rows.length > 0,
       blockingRowCount: blocking,
@@ -450,6 +482,26 @@ export class ImportService {
         }
       }
 
+      // Dynamic FA §17: last season's records rank teams in year one.
+      const records = teamRecordsOf(preview.rows, isFreeAgentTeam);
+      for (const [teamId, rec] of records) {
+        await tx.teamRecordEntry.upsert({
+          where: {
+            teamId_seasonStartYear: {
+              teamId,
+              seasonStartYear: preview.seasonStartYear - 1,
+            },
+          },
+          create: {
+            leagueId,
+            teamId,
+            seasonStartYear: preview.seasonStartYear - 1,
+            ...rec,
+          },
+          update: rec,
+        });
+      }
+
       await tx.importBatch.update({
         where: { id: batchId },
         data: { status: ImportBatchStatus.confirmed, confirmedAt: new Date() },
@@ -637,6 +689,9 @@ export class ImportService {
       'contract_type',
       'signed_via',
       'signed_season',
+      // Optional (Dynamic FA): last season's team record, W-L or W-L-T, on
+      // at least one row per team.
+      'previous_record',
     ];
 
     return {

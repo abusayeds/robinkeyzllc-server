@@ -1,4 +1,5 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { assertAuctionStyle } from '../dynamic-fa/style';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
   CalendarPhase,
@@ -261,6 +262,7 @@ export class FreeAgencyService {
   }
 
   async list(leagueId: number, status?: FreeAgencyOfferStatus) {
+    await assertAuctionStyle(this.prisma, leagueId);
     const [league, offers] = await Promise.all([
       this.leagueState(leagueId),
       this.prisma.freeAgencyOffer.findMany({
@@ -319,6 +321,7 @@ export class FreeAgencyService {
     userId: number,
     payload: SubmitOfferDto,
   ) {
+    await assertAuctionStyle(this.prisma, leagueId);
     const league = await this.leagueState(leagueId);
 
     const target = await this.prisma.leaguePlayer.findFirst({
@@ -486,6 +489,7 @@ export class FreeAgencyService {
   }
 
   async withdraw(leagueId: number, offerId: number) {
+    await assertAuctionStyle(this.prisma, leagueId);
     const offer = await this.findOffer(leagueId, offerId);
     if (offer.status !== FreeAgencyOfferStatus.pending) {
       throw new AppError(
@@ -506,6 +510,7 @@ export class FreeAgencyService {
   }
 
   async decline(leagueId: number, offerId: number) {
+    await assertAuctionStyle(this.prisma, leagueId);
     const offer = await this.findOffer(leagueId, offerId);
     if (offer.status !== FreeAgencyOfferStatus.pending) {
       throw new AppError(
@@ -538,6 +543,7 @@ export class FreeAgencyService {
     // offer sheet paths; a plain accept leaves it out.
     sheet?: { decision: OfferSheetDecision },
   ) {
+    await assertAuctionStyle(this.prisma, leagueId);
     const offer = await this.findOffer(leagueId, offerId);
     const expected = sheet
       ? FreeAgencyOfferStatus.awaitingMatch
@@ -815,6 +821,7 @@ export class FreeAgencyService {
 
   /** The offer sheet waiting on a team's answer, with its cap impact. */
   async offerSheetDetail(leagueId: number, offerId: number) {
+    await assertAuctionStyle(this.prisma, leagueId);
     const offer = await this.findOffer(leagueId, offerId);
     if (
       offer.status !== FreeAgencyOfferStatus.awaitingMatch ||
@@ -863,6 +870,7 @@ export class FreeAgencyService {
     userId: number,
     match: boolean,
   ) {
+    await assertAuctionStyle(this.prisma, leagueId);
     const offer = await this.findOffer(leagueId, offerId);
     if (
       offer.status !== FreeAgencyOfferStatus.awaitingMatch ||
@@ -1206,7 +1214,11 @@ export class FreeAgencyService {
           faType: row.status === LeaguePlayerStatus.rightsHeld ? 'RFA' : 'UFA',
           rightsTeam: row.team,
           previousSalary: lastSalary,
-          offers: row.faOffers.map((offer) => ({
+          // §15: in a Dynamic Free Agency league nobody sees another team's live offers.
+          offers: (league.freeAgencyStyle === 'dynamic'
+            ? []
+            : row.faOffers
+          ).map((offer) => ({
             id: offer.id,
             team: offer.team,
             years: offer.years,

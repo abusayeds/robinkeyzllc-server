@@ -1,4 +1,5 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { leagueContracts } from './league-contracts';
 import { DraftFormat, DraftKind, Prisma } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -448,9 +449,7 @@ export class DraftService {
     // not need it — Rule 11.8's scale sets those.
     const referenced =
       kind === DraftKind.startup
-        ? await this.prisma.playerContractReference.count({
-            where: { seasonStartYear },
-          })
+        ? (await leagueContracts(this.prisma, leagueId, seasonStartYear)).length
         : 0;
 
     return {
@@ -531,13 +530,12 @@ export class DraftService {
     // do not show a current deal here.
     const references =
       kind === DraftKind.startup && players.length > 0
-        ? await this.prisma.playerContractReference.findMany({
-            where: {
-              playerId: { in: players.map((player) => player.id) },
-              seasonStartYear: { gte: draft.seasonStartYear },
-            },
-            orderBy: { seasonStartYear: 'asc' },
-          })
+        ? await leagueContracts(
+            this.prisma,
+            leagueId,
+            draft.seasonStartYear,
+            players.map((player) => player.id),
+          )
         : [];
 
     const contractsByPlayer = new Map<number, typeof references>();
@@ -579,9 +577,7 @@ export class DraftService {
 }
 
 /** "$45.0M · 3 yrs" — what the startup pool column shows from CapReference. */
-function formatReferenceContract(
-  years: { salary: number }[],
-): string | null {
+function formatReferenceContract(years: { salary: number }[]): string | null {
   if (years.length === 0) return null;
   const first = years[0].salary;
   const money =

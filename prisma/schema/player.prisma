@@ -87,17 +87,19 @@ model Player {
   updatedAt DateTime  @updatedAt
   syncedAt  DateTime?
 
-  nbaTeam        NbaTeam?                  @relation(fields: [nbaTeamId], references: [id], onDelete: SetNull)
-  aliases        PlayerAlias[]
-  leaguePlayers  LeaguePlayer[]
-  deadMoney      DeadMoney[]
-  waivers        Waiver[]
-  importRows     ImportRow[]
-  draftSlots     DraftOrderSlot[]
-  gameStats      PlayerGameStat[]
-  seasonAverages PlayerSeasonAverage[]
-  contractRefs   PlayerContractReference[]
-  injury         PlayerInjury?
+  nbaTeam                  NbaTeam?                  @relation(fields: [nbaTeamId], references: [id], onDelete: SetNull)
+  aliases                  PlayerAlias[]
+  leaguePlayers            LeaguePlayer[]
+  deadMoney                DeadMoney[]
+  waivers                  Waiver[]
+  importRows               ImportRow[]
+  draftSlots               DraftOrderSlot[]
+  gameStats                PlayerGameStat[]
+  seasonAverages           PlayerSeasonAverage[]
+  contractRefs             PlayerContractReference[]
+  injury                   PlayerInjury?
+  rankings                 PlayerRanking[]
+  leagueContractReferences LeagueContractReference[]
 
   @@index([nameNormalized])
   // Declared here, not only in SQL: without it Prisma treats the trigram index
@@ -162,4 +164,29 @@ model PlayerContractReference {
 
   @@unique([playerId, seasonStartYear])
   @@index([seasonStartYear])
+}
+
+// Dynamic FA §16: a startup league's own copy of the global contracts, taken
+// when the league is created. Later global syncs never change it; until the
+// startup draft begins the commissioner can "Refresh contracts" to re-copy.
+model LeagueContractReference {
+  id       Int @id @default(autoincrement())
+  leagueId Int
+  playerId Int
+
+  seasonStartYear Int
+  salary          Int
+
+  optionType         ContractOptionType?
+  guaranteeType      GuaranteeType       @default(full)
+  guaranteedAmount   Int?
+  endSeasonStartYear Int?
+
+  copiedAt DateTime @default(now())
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  player Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([leagueId, playerId, seasonStartYear])
+  @@index([leagueId, seasonStartYear])
 }

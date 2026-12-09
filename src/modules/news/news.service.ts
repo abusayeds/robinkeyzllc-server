@@ -71,6 +71,9 @@ const CATEGORY_OF: Record<NewsItemType, NewsCategory> = {
   draftPick: 'Draft',
   // V5 — a Repeat Taxpayer pill changed after the import deadline.
   taxHistory: 'Commissioner',
+  // Dynamic Free Agency: insider leaks and market updates.
+  leak: 'Signing',
+  market: 'Signing',
 };
 
 const LIMIT = 40;

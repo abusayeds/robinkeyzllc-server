@@ -1,4 +1,5 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import { leagueContracts } from './league-contracts';
 import {
   ContractSource,
   ContractType,
@@ -598,13 +599,13 @@ export class DraftLiveService {
     // for him means he joins with no contract and the commissioner sets one.
     const reference = isRookie
       ? null
-      : await this.prisma.playerContractReference.findMany({
-          where: {
-            playerId,
-            seasonStartYear: { gte: draft.seasonStartYear },
-          },
-          orderBy: { seasonStartYear: 'asc' },
-        });
+      : // Dynamic FA §16: the league's own copy, never the live global table.
+        await leagueContracts(
+          this.prisma,
+          draft.leagueId,
+          draft.seasonStartYear,
+          [playerId],
+        );
 
     // Rule 11.9 — the hold is the slot's Year 1 scale salary, and the scale
     // only covers the thirty first-round slots. Read before the transaction

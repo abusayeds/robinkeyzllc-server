@@ -1,0 +1,83 @@
+// Dynamic Free Agency, Part 0 — player rankings.
+//
+// The player agent prices every free agent and extension from one number: the
+// player's rank. The Super Admin imports it as a CSV (Hashtag Basketball,
+// 9-category), it applies to every league, and every import is kept with its
+// date. Only the latest import is read.
+//
+// Where a rank comes from is kept apart from how it is used: the free agency
+// rules ask `RankingsService` for a rank and never read these tables, so the
+// CSV can later be swapped for AVORA's own rankings without touching them.
+
+// One uploaded file.
+model RankingImport {
+  id Int @id @default(autoincrement())
+
+  // The league year the ranks describe: 2026 means 2026-27.
+  seasonStartYear Int
+  type            RankingType
+
+  filename     String?
+  rowCount     Int     @default(0)
+  // Rows the Super Admin chose to leave out: those players count as unranked.
+  skippedCount Int     @default(0)
+
+  importedById Int?
+  importedAt   DateTime @default(now())
+
+  importedBy User?           @relation("rankingImports", fields: [importedById], references: [id], onDelete: SetNull)
+  ranks      PlayerRanking[]
+
+  @@index([seasonStartYear, type, importedAt])
+}
+
+// One player's rank in one import. A player missing from an import is
+// unranked in it.
+model PlayerRanking {
+  id       Int @id @default(autoincrement())
+  importId Int
+  playerId Int
+
+  // 1 = best. Not unique within an import: a published list can tie.
+  rank Int
+
+  // The name as the file wrote it, kept for the import history.
+  sourceName String
+
+  import RankingImport @relation(fields: [importId], references: [id], onDelete: Cascade)
+  player Player        @relation(fields: [playerId], references: [id], onDelete: Cascade)
+
+  @@unique([importId, playerId])
+  @@index([playerId])
+}
+
+// The player agent's tunable numbers (spec §18). One row, global: the Super
+// Admin tunes them for every league, commissioners cannot (V1). Further
+// numbers are added here as the parts that use them are built.
+model PlayerAgentSettings {
+  id Int @id @default(1)
+
+  // Spec §4, client answer 4: once patience runs out, an unsigned free
+  // agent's ask and floor drop by this share of the previous day's amount,
+  // compounding, never below his minimum. Restricted free agents use the
+  // slower rate. Percent, e.g. 5 = 5%.
+  dailyDropPct    Float @default(5)
+  rfaDailyDropPct Float @default(3)
+
+  // Spec §3, client answer 3: the market value used when fewer than about 5
+  // comparable contracts exist even after widening the band. A list of
+  // { fromRank, toRank (null = and beyond), pctOfCap (null = his max or the
+  // minimum, per `kind`) } bands; see `rankings.rules.ts` for the default.
+  defaultRankTable Json
+
+  // Spec §18: every other starting value to tune (market temperature bands,
+  // age cuts, floor start, patience, motivation odds, scoring adjustments,
+  // real/fake leak mix, asking range width). Missing keys fall back to the
+  // spec values; see dynamic-fa/engine/tuning.ts.
+  tuning Json @default("{}")
+
+  updatedById Int?
+  updatedAt   DateTime @updatedAt
+
+  updatedBy User? @relation("playerAgentSettingsUpdated", fields: [updatedById], references: [id], onDelete: SetNull)
+}

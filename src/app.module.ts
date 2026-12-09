@@ -33,6 +33,8 @@ import { PlatformModule } from './modules/platform/platform.module';
 import { NewsModule } from './modules/news/news.module';
 import { TaxHistoryModule } from './modules/tax-history/tax-history.module';
 import { WaiversModule } from './modules/waivers/waivers.module';
+import { RankingsModule } from './modules/rankings/rankings.module';
+import { DynamicFaModule } from './modules/dynamic-fa/dynamic-fa.module';
 
 @Module({
   imports: [
@@ -72,6 +74,8 @@ import { WaiversModule } from './modules/waivers/waivers.module';
     NewsModule,
     TaxHistoryModule,
     WaiversModule,
+    RankingsModule,
+    DynamicFaModule,
   ],
   controllers: [AppController],
 })

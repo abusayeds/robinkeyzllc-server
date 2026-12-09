@@ -1,5 +1,6 @@
 import { Type } from 'class-transformer';
 import {
+  DfaFaCloses,
   FreeAgencyStyle,
   HardCapThreshold,
   LeagueSetupMode,
@@ -10,6 +11,7 @@ import {
   IsArray,
   IsBoolean,
   IsEnum,
+  IsIn,
   IsInt,
   IsISO8601,
   IsNumber,
@@ -30,6 +32,17 @@ export class UpdateLeagueSettingsDto {
   @IsOptional()
   @IsEnum(FreeAgencyStyle)
   freeAgencyStyle?: FreeAgencyStyle;
+
+  /** Dynamic FA: the moratorium opens 72 hours before free agency (or 48). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsIn([48, 72])
+  moratoriumHours?: number;
+
+  /** Dynamic FA: free agency closes when the fantasy playoffs start, or at the trade deadline. */
+  @IsOptional()
+  @IsEnum(DfaFaCloses)
+  faCloses?: DfaFaCloses;
 
   @IsOptional()
   @IsBoolean()

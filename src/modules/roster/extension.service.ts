@@ -1,4 +1,5 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { assertNoDynamicExtensions } from '../dynamic-fa/style';
 import {
   ContractOptionType,
   ContractSource,
@@ -56,6 +57,7 @@ export class ExtensionService {
     leaguePlayerId: number,
     userId: number,
   ) {
+    await assertNoDynamicExtensions(this.prisma, leagueId);
     const state = await this.load(leagueId, teamId, leaguePlayerId, userId);
 
     if (!state.ok) {
@@ -88,6 +90,7 @@ export class ExtensionService {
     years: ExtensionYearInput[],
     userId: number,
   ) {
+    await assertNoDynamicExtensions(this.prisma, leagueId);
     const state = await this.load(leagueId, teamId, leaguePlayerId, userId);
 
     if (!state.ok) {
@@ -116,7 +119,7 @@ export class ExtensionService {
             : ContractType.standard,
         // An extension is signed with his own team over the cap on his bird
         // rights, not out of cap space — Rule 9.1 is what makes it possible.
-        signedVia: SignedVia.capSpace,
+        signedVia: SignedVia.birdRights,
         source: ContractSource.signing,
         signedSeasonStartYear: state.seasonStartYear,
         startSeasonStartYear: sorted[0].seasonStartYear,

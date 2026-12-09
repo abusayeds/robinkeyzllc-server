@@ -38,12 +38,14 @@ model ImportRow {
   // Kept exactly as typed, never cleaned up. The preview quotes these back,
   // and a commissioner comparing the screen with their own spreadsheet has to
   // see what they wrote.
-  rawTeam         String
-  rawPlayer       String
-  rawBirdYears    String?
-  rawContractType String?
-  rawSignedVia    String?
-  rawSignedSeason String?
+  rawTeam           String
+  rawPlayer         String
+  rawBirdYears      String?
+  rawContractType   String?
+  rawSignedVia      String?
+  rawSignedSeason   String?
+  // Dynamic FA §17: last season's team record (W-L or W-L-T), optional.
+  rawPreviousRecord String?
 
   // The season cells as given, keyed by the season's starting year.
   rawSeasons Json

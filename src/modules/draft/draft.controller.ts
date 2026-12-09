@@ -11,6 +11,7 @@ import {
   Query,
   Res,
 } from '@nestjs/common';
+import { refreshLeagueContracts } from './league-contracts';
 import { DraftKind } from '@prisma/client';
 import type { Response } from 'express';
 import { CurrentLeague } from '../../common/decorators/current-league.decorator';
@@ -18,6 +19,7 @@ import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { LeagueAuth } from '../../common/decorators/league-auth.decorator';
 import { AppError } from '../../common/errors/appError';
 import { leagueRole } from '../../utils/role';
+import { PrismaService } from '../../prisma/prisma.service';
 import { sendResponse } from '../../utils/sendResponse';
 import { DraftLiveService } from './draft.live.service';
 import { DraftPicksService } from './draft.picks.service';
@@ -51,6 +53,7 @@ export class DraftController {
     private readonly draftService: DraftService,
     private readonly picksService: DraftPicksService,
     private readonly liveService: DraftLiveService,
+    private readonly prisma: PrismaService,
   ) {}
 
   // ---------------------------------------------------------------- picks
@@ -255,6 +258,23 @@ export class DraftController {
       statusCode: HttpStatus.OK,
       success: true,
       message: 'Draft board retrieved successfully',
+      data,
+    });
+  }
+
+  /** §16 Refresh contracts: re-copy the global contracts, until the startup draft begins. */
+  @Post('drafts/startup/refresh-contracts')
+  @LeagueAuth(...MANAGERS)
+  async refreshContracts(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+  ) {
+    const data = await refreshLeagueContracts(this.prisma, leagueId);
+
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: `Contracts refreshed (${data.copied} contract years copied)`,
       data,
     });
   }

@@ -149,6 +149,10 @@ enum CalendarKey {
   dpeUseDeadline
   regularSeasonEnd
   finalsEnd
+  // Dynamic FA: Oct 6 compliance (unsigned QO players sign their QO) and the
+  // start of the fantasy playoffs (free agency closes by default).
+  complianceDeadline
+  playoffsStart
 }
 
 enum LeagueInviteStatus {
@@ -201,6 +205,12 @@ enum SignedVia {
   // V6 3.12 — Rule 11.2 and Rule 11.11: rookies sign without cap room.
   rookieScale
   secondRoundPickException
+  // Dynamic Free Agency: how a re-signing or minimum deal was paid for, so
+  // the exception ledger never mistakes a Bird rights deal for cap room.
+  birdRights
+  nonBird
+  veteranMinimum
+  signAndTrade
 }
 
 enum ContractOptionType {
@@ -345,6 +355,10 @@ enum NewsItemType {
   // V5 — a commissioner override of a Repeat Taxpayer pill after the
   // import deadline, posted so every owner can see it.
   taxHistory
+  // Dynamic Free Agency (spec §14): insider leaks (Julian Cross, Courtside
+  // Daily) and market updates such as the market temperature.
+  leak
+  market
 }
 
 // Reserved for later: every post is standard for now.
@@ -364,6 +378,11 @@ enum NewsItemSource {
   taxHistoryOverride
   // Rule 10.13 — a claim off waivers, keyed on the claim.
   waiverClaim
+  // Dynamic Free Agency: an offer (signing, offer sheet, extension), a leak,
+  // or a market-wide post keyed on the market row.
+  dfaOffer
+  dfaLeak
+  dfaMarket
 }
 
 // V5 — how a league's Average Player Salary was set for a league year.
@@ -463,4 +482,11 @@ enum WaiverPriorityMode {
   reverseStandings
   // An order the commissioner sets.
   custom
+}
+
+// Dynamic FA Part 0 — which kind of ranking an import holds: "final" is the
+// end-of-season list, "current" an in-season update.
+enum RankingType {
+  final
+  current
 }

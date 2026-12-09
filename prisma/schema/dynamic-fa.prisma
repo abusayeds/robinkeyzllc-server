@@ -1,0 +1,457 @@
+// Dynamic Free Agency (client spec V1, 8 Dec 2026).
+//
+// Private offers to an automated player agent that decides for each free
+// agent. Every random value is drawn once and stored ("no rerolls"); every
+// offer revision is kept, because the commissioner sees all of it after the
+// player signs (spec §15).
+
+// One league's free agency for one league year.
+model DfaMarket {
+  id       Int @id @default(autoincrement())
+  leagueId Int
+
+  seasonStartYear Int
+
+  // §3 market temperature, set when the moratorium opens and again at the
+  // start of the regular season (in-season mode).
+  temperature      DfaTemperature?
+  temperatureRatio Float?
+  temperaturePct   Int             @default(0)
+  temperatureAt    DateTime?
+  buyingPower      BigInt?
+  totalMarketValue BigInt?
+
+  // Milestones, each processed once.
+  lockedAt         DateTime? // own free agent window opened: hidden values lock
+  moratoriumAt     DateTime? // temperature applied
+  openedAt         DateTime? // free agency opened: decisions began, news wave
+  inSeasonAt       DateTime? // switched to in-season mode
+  inSeasonTempAt   DateTime?
+  closedAt         DateTime?
+  // §16: a league created after free agency opened runs in-season mode
+  // straight away (no patience clocks, 24-hour decision clocks).
+  startedLate      Boolean   @default(false)
+  complianceDoneAt DateTime? // Oct 6: unsigned QO players signed their QO
+  optionsDoneAt    DateTime? // option deadline: player agent decided options
+
+  // §15 Pause free agency. While paused every clock stops; on resume every
+  // deadline moves forward by the paused time.
+  pausedAt      DateTime?
+  pausedById    Int?
+  totalPausedMs BigInt    @default(0)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  league   League       @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  profiles DfaProfile[]
+
+  @@unique([leagueId, seasonStartYear])
+}
+
+// A player's locked motivation, rolled once (at his first extension
+// eligibility if that comes first) and carried into free agency.
+model DfaAgentTrait {
+  id             Int @id @default(autoincrement())
+  leaguePlayerId Int @unique
+
+  seed       String
+  motivation DfaMotivation
+  rolledAt   DateTime      @default(now())
+  // The odds used, for the commissioner's view after signing.
+  odds       Json
+
+  leaguePlayer LeaguePlayer @relation(fields: [leaguePlayerId], references: [id], onDelete: Cascade)
+}
+
+// One player on one market: his ask, range and hidden values.
+model DfaProfile {
+  id             Int @id @default(autoincrement())
+  leagueId       Int
+  marketId       Int
+  leaguePlayerId Int
+
+  status DfaProfileStatus @default(onMarket)
+
+  enteredAt DateTime @default(now())
+
+  // Which rank list priced him ("csv:12"); a later import doesn't move him.
+  rankSourceRef  String?
+  rank           Int?
+  age            Int
+  yearsOfService Int
+  isTop15        Boolean
+  minimumTrack   Boolean
+  // Restricted: his team issued a qualifying offer and can match.
+  isRestricted   Boolean @default(false)
+  homeTeamId     Int?
+  yearsWithTeam  Int     @default(0)
+  homeHasBird    Boolean @default(false)
+
+  // Hidden values (§4). Never shown while he is on the market.
+  seed          String
+  motivation    DfaMotivation
+  floorPct      Float
+  patienceDays  Int
+  rangePosition Float
+  tieBreak      Float
+  franchiseIcon Boolean       @default(false)
+
+  // What he wants.
+  yearsWanted Int
+  wantsOption Boolean
+
+  // The ask (§3).
+  marketValue    Int
+  marketBasis    Json
+  agePct         Int
+  temperaturePct Int  @default(0)
+  baseAsk        Int // before the interest bump and drops
+  bumpPct        Int  @default(0)
+  ask            Int // current
+  floor          Int // current
+  rangeLow       Int
+  rangeHigh      Int
+  maxSalary      Int
+  minSalary      Int
+
+  // Clocks.
+  patienceEndsAt DateTime?
+  nearingAlertAt DateTime? // "nearing a decision" alert sent
+  decisionAt     DateTime? // decides at this moment
+  clockEndsAt    DateTime? // in-season / minimum-track 24-hour clock
+  lastDropAt     DateTime?
+  dropsApplied   Int       @default(0)
+
+  // Teams barred from him for the rest of this free agency (§7).
+  barredTeamIds Int[]
+
+  decidedAt     DateTime?
+  chosenOfferId Int?
+  decisionNote  String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  league       League       @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  market       DfaMarket    @relation(fields: [marketId], references: [id], onDelete: Cascade)
+  leaguePlayer LeaguePlayer @relation(fields: [leaguePlayerId], references: [id], onDelete: Cascade)
+  offers       DfaOffer[]
+
+  @@unique([marketId, leaguePlayerId])
+  @@index([leagueId, status])
+}
+
+// One team's negotiation with one player: the live terms, and a history of
+// every version in DfaOfferRevision. Free agency, the own free agent window
+// and extensions each have their own row and their own offer limit.
+model DfaOffer {
+  id             Int  @id @default(autoincrement())
+  leagueId       Int
+  leaguePlayerId Int
+  teamId         Int
+  profileId      Int?
+
+  kind   DfaOfferKind
+  status DfaOfferStatus @default(sent)
+
+  // The league year it belongs to; extensions count 3 per season.
+  seasonStartYear Int
+
+  funding           DfaFunding
+  contractType      ContractType @default(standard)
+  salaries          Int[]
+  shape             String       @default("flat")
+  changePct         Int          @default(0)
+  playerOption      Boolean      @default(false)
+  teamOption        Boolean      @default(false)
+  // Per year: "full" | "partial" | "none", same length as salaries.
+  guarantees        String[]
+  // Partially guaranteed years: the guaranteed amount per year (0 = none).
+  guaranteedAmounts Int[]
+  twoWay            Boolean      @default(false)
+
+  // §6 value to the player, with the adjustments that made it.
+  value       Int  @default(0)
+  aav         Int  @default(0)
+  adjustments Json @default("[]")
+
+  // Limits and penalties (§5).
+  offersUsed    Int       @default(1)
+  burnedBridge  Boolean   @default(false)
+  cooldownUntil DateTime?
+  isFinal       Boolean   @default(false)
+  finalUsed     Boolean   @default(false)
+
+  // Agent reply (2–6 hours after sending).
+  sentAt     DateTime  @default(now())
+  replyDueAt DateTime?
+  repliedAt  DateTime?
+  reply      DfaReply?
+  counterAsk Int?
+  message    String?
+
+  // Either/or group (§5).
+  groupId   Int?
+  groupRank Int?
+
+  // Withdrawn / declined / voided.
+  withdrawnAt  DateTime?
+  withdrawnBy  DfaWithdrawnBy?
+  closedReason String?
+
+  // Agreed → signed (§7).
+  agreedAt        DateTime?
+  confirmDeadline DateTime?
+  signedAt        DateTime?
+  contractId      Int?
+
+  // Restricted free agents (§9).
+  isOfferSheet      Boolean   @default(false)
+  matchTeamId       Int?
+  matchDeadline     DateTime?
+  matchReminderAt   DateTime?
+  // Standing qualifying offer from his team.
+  isQualifyingOffer Boolean   @default(false)
+
+  // Sign-and-trades (§10).
+  isSignAndTrade  Boolean   @default(false)
+  sntTradeId      Int?
+  sntRightsTeamId Int?
+  sntApprovedAt   DateTime?
+
+  createdById Int?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  league       League             @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  leaguePlayer LeaguePlayer       @relation(fields: [leaguePlayerId], references: [id], onDelete: Cascade)
+  team         Team               @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  profile      DfaProfile?        @relation(fields: [profileId], references: [id], onDelete: SetNull)
+  group        DfaOfferGroup?     @relation(fields: [groupId], references: [id], onDelete: SetNull)
+  revisions    DfaOfferRevision[]
+
+  @@unique([kind, leaguePlayerId, teamId, seasonStartYear])
+  @@index([leagueId, status])
+  @@index([profileId, status])
+  @@index([teamId, status])
+  @@index([replyDueAt])
+}
+
+// Every version of an offer, and every agent reply, in order. Owners never
+// see this; the commissioner and Super Admin see it after he signs.
+model DfaOfferRevision {
+  id      Int @id @default(autoincrement())
+  offerId Int
+
+  seq    Int
+  event  String // sent, revised, final, countered, declined, withdrawn, agreed, ...
+  status DfaOfferStatus
+
+  salaries     Int[]
+  playerOption Boolean
+  teamOption   Boolean
+  funding      DfaFunding
+  value        Int
+  adjustments  Json
+  counterAsk   Int?
+  note         String?
+
+  createdAt DateTime @default(now())
+
+  offer DfaOffer @relation(fields: [offerId], references: [id], onDelete: Cascade)
+
+  @@index([offerId, seq])
+}
+
+// Up to 3 offers to different players under one funding source; the group
+// holds only the largest Year 1 (§5).
+model DfaOfferGroup {
+  id       Int @id @default(autoincrement())
+  leagueId Int
+  teamId   Int
+
+  seasonStartYear Int
+  funding         DfaFunding
+  mode            DfaGroupMode @default(firstToAccept)
+  // Groups' priority order (1 = highest). Default: creation order.
+  priority        Int
+  // Priority mode: what happens if the team doesn't answer in 12 hours.
+  timeoutDefault  String       @default("confirm") // confirm | pass
+
+  // Priority mode: a lower-ranked player is ready to sign first.
+  pendingOfferId  Int?
+  pendingDeadline DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  team   Team       @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  offers DfaOffer[]
+
+  @@index([leagueId, teamId, seasonStartYear])
+}
+
+// §6 team strength, refreshed once a day at 3:00 AM ET.
+model DfaTeamStrength {
+  id       Int @id @default(autoincrement())
+  leagueId Int
+  teamId   Int
+
+  computedOn     DateTime @db.Date
+  standingsScore Float?
+  rosterScore    Float
+  rosterAvgRank  Float
+  strength       Float
+  place          Int
+  tier           DfaTier
+
+  createdAt DateTime @default(now())
+
+  team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([leagueId, teamId, computedOn])
+  @@index([leagueId, computedOn])
+}
+
+// §14 leaks, kept so the volume rules (one or two per player, a handful a
+// day) can be counted, and so a fake leak is never followed by a fake done deal.
+model DfaLeak {
+  id             Int  @id @default(autoincrement())
+  leagueId       Int
+  leaguePlayerId Int?
+
+  kind    String // temperature, motivation, interest, talks, nearDecision
+  isReal  Boolean
+  insider String
+  text    String
+  newsId  Int?
+
+  createdAt DateTime @default(now())
+
+  @@index([leagueId, createdAt])
+  @@index([leaguePlayerId])
+}
+
+// §14 push notifications: one row per browser/device a user allowed.
+model PushSubscription {
+  id     Int @id @default(autoincrement())
+  userId Int
+
+  endpoint  String  @unique
+  p256dh    String
+  auth      String
+  userAgent String?
+
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+  failedAt   DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+enum DfaTemperature {
+  hot
+  normal
+  cold
+}
+
+enum DfaMotivation {
+  moneyFirst
+  wantsToWin
+  loyal
+  titleChaser
+}
+
+enum DfaProfileStatus {
+  onMarket
+  agreed
+  signed
+  // Left the market without signing through it (re-signed, retired by the
+  // commissioner's contract edit, the market closed).
+  closed
+}
+
+enum DfaOfferKind {
+  freeAgency
+  ownWindow
+  extension
+}
+
+// Appendix: every status an offer moves through.
+enum DfaOfferStatus {
+  sent
+  countered
+  final
+  agreed
+  signed
+  declined
+  withdrawn
+  voided
+  // Restricted free agents.
+  matchWindow
+  matched
+  // Sign-and-trades.
+  awaitingApproval
+  rejected
+  signedAndTraded
+}
+
+enum DfaReply {
+  meetsAsk
+  counter
+  declined
+  notEnough
+  agreed
+}
+
+enum DfaFunding {
+  capSpace
+  birdRights
+  nonBird
+  nonTaxpayerMle
+  taxpayerMle
+  roomMle
+  biAnnual
+  minimum
+  signAndTrade
+  disabledPlayerException
+}
+
+enum DfaWithdrawnBy {
+  team
+  system
+  rightsTeam
+}
+
+enum DfaGroupMode {
+  firstToAccept
+  priority
+}
+
+enum DfaTier {
+  contender
+  playoff
+  middle
+  rebuilding
+}
+
+enum DfaFaCloses {
+  playoffsStart
+  tradeDeadline
+}
+
+// §14 deadline reminders (7 days and 1 day before each owner deadline) and
+// other one-time notices: one row per notice, so a job that runs again
+// never sends it twice.
+model DfaNoticeSent {
+  id       Int    @id @default(autoincrement())
+  leagueId Int
+  key      String
+
+  createdAt DateTime @default(now())
+
+  @@unique([leagueId, key])
+}

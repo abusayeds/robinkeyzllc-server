@@ -254,6 +254,52 @@ export class NewsPublisher {
   }
 
   /**
+   * Dynamic Free Agency: a post that is one sentence (a leak, the market
+   * temperature, an offer sheet signed, an extension). The sentence is the
+   * headline; the team, when there is one, is shown on the card.
+   */
+  async publishSentence(
+    tx: Prisma.TransactionClient,
+    input: {
+      leagueId: number;
+      type: NewsItemType;
+      sourceType: NewsItemSource;
+      sourceId: number;
+      sentence: string;
+      team?: { teamId: number; name: string; abbr: string; logo: string | null } | null;
+      player?: {
+        name: string;
+        position: string | null;
+        salary: number | null;
+        throughSeasonStartYear: number | null;
+      } | null;
+    },
+  ) {
+    await this.write(tx, {
+      leagueId: input.leagueId,
+      type: input.type,
+      sourceType: input.sourceType,
+      sourceId: input.sourceId,
+      payload: {
+        teams: input.team
+          ? [
+              {
+                ...input.team,
+                players: input.player ? [input.player] : [],
+                picks: [],
+                capBefore: null,
+                capAfter: null,
+                capSpaceAfter: null,
+              },
+            ]
+          : [],
+        summary: input.sentence,
+        status: null,
+      },
+    });
+  }
+
+  /**
    * V5 — a Repeat Taxpayer pill a commissioner changed after the import
    * deadline. Every one is posted, so each owner can see who changed what.
    */

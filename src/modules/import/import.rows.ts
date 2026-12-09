@@ -23,6 +23,8 @@ export type RawRow = {
   contractType: string;
   signedVia: string;
   signedSeason: string;
+  /** Dynamic FA §17: last season's team record, W-L or W-L-T (optional). */
+  previousRecord?: string;
   /** Raw cell text, keyed by the season's starting year. */
   seasons: Record<number, string>;
 };
@@ -391,4 +393,111 @@ export function readContractType(raw: string | null | undefined): ContractType {
 export function readSignedVia(raw: string | null | undefined): SignedVia {
   if (!raw?.trim()) return SignedVia.capSpace;
   return SIGNED_VIA[label(raw)] ?? SignedVia.capSpace;
+}
+
+// ---------------------------------------------------------------------------
+// Dynamic FA §17: the optional "Previous Record" column
+// ---------------------------------------------------------------------------
+
+export type TeamRecord = { wins: number; losses: number; ties: number };
+
+/** "45-37" or "512-410-68" (W-L or W-L-T). Blank → null; anything else → 'invalid'. */
+export function parsePreviousRecord(
+  raw: string | null | undefined,
+): TeamRecord | null | 'invalid' {
+  const text = (raw ?? '').trim();
+  if (!text) return null;
+  const m = /^(\d{1,5})\s*[-–]\s*(\d{1,5})(?:\s*[-–]\s*(\d{1,5}))?$/.exec(text);
+  if (!m) return 'invalid';
+  const rec = {
+    wins: Number(m[1]),
+    losses: Number(m[2]),
+    ties: Number(m[3] ?? 0),
+  };
+  if (rec.wins + rec.losses + rec.ties === 0) return 'invalid';
+  return rec;
+}
+
+const sameRecord = (a: TeamRecord, b: TeamRecord) =>
+  a.wins === b.wins && a.losses === b.losses && a.ties === b.ties;
+
+export const recordText = (r: TeamRecord) =>
+  r.ties ? `${r.wins}-${r.losses}-${r.ties}` : `${r.wins}-${r.losses}`;
+
+/**
+ * Bad formats, and conflicting values for the same team (flagged on every
+ * row that disagrees). A team only needs the record on one of its rows.
+ */
+export function findRecordIssues(
+  rows: Array<{
+    lineNumber: number;
+    previousRecord?: string;
+    teamId: number | null;
+    isFreeAgent: boolean;
+    team: string;
+  }>,
+): Map<number, RowIssue[]> {
+  const extra = new Map<number, RowIssue[]>();
+  const add = (line: number, issue: RowIssue) => {
+    const list = extra.get(line) ?? [];
+    list.push(issue);
+    extra.set(line, list);
+  };
+  const byTeam = new Map<number, Array<{ line: number; rec: TeamRecord }>>();
+  for (const row of rows) {
+    const parsed = parsePreviousRecord(row.previousRecord);
+    if (parsed === null) continue;
+    if (parsed === 'invalid') {
+      add(row.lineNumber, {
+        field: 'previousRecord',
+        message: `"${(row.previousRecord ?? '').trim()}" isn't a record.`,
+        fix: 'Write last season’s record as W-L or W-L-T, e.g. 45-37 or 512-410-68.',
+      });
+      continue;
+    }
+    if (row.isFreeAgent) {
+      add(row.lineNumber, {
+        field: 'previousRecord',
+        message: 'A free agent row can’t carry a team record.',
+        fix: 'Put the record on one of the team’s own rows, or leave this cell blank.',
+      });
+      continue;
+    }
+    if (row.teamId === null) continue;
+    const list = byTeam.get(row.teamId) ?? [];
+    list.push({ line: row.lineNumber, rec: parsed });
+    byTeam.set(row.teamId, list);
+  }
+  for (const [, list] of byTeam) {
+    if (list.every((x) => sameRecord(x.rec, list[0].rec))) continue;
+    const values = [...new Set(list.map((x) => recordText(x.rec)))].join(', ');
+    const lines = list.map((x) => x.line).join(', ');
+    for (const x of list) {
+      add(x.line, {
+        field: 'previousRecord',
+        message: `This team has conflicting Previous Records (${values}) on lines ${lines}.`,
+        fix: 'Use the same record on every row, or fill it on one row only.',
+      });
+    }
+  }
+  return extra;
+}
+
+/** One record per team from the rows (the first valid value; conflicts are blocked earlier). */
+export function teamRecordsOf(
+  rows: Array<{
+    rawPreviousRecord: string | null;
+    teamId: number | null;
+    rawTeam: string;
+  }>,
+  isFreeAgent: (team: string) => boolean,
+): Map<number, TeamRecord> {
+  const out = new Map<number, TeamRecord>();
+  for (const row of rows) {
+    if (row.teamId === null || isFreeAgent(row.rawTeam) || out.has(row.teamId))
+      continue;
+    const parsed = parsePreviousRecord(row.rawPreviousRecord);
+    if (parsed && parsed !== 'invalid') out.set(row.teamId, parsed);
+  }
+  return out;
 }

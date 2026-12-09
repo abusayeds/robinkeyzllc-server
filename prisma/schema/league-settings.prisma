@@ -81,6 +81,12 @@ model LeagueSettings {
   // Team ids, highest priority first. Read only in `custom` mode.
   waiverOrder       Int[]
 
+  // Dynamic FA (spec §2, §17): the moratorium opens this many hours before
+  // free agency (72, or 48); free agency closes when the fantasy playoffs
+  // begin (default) or at the trade deadline.
+  moratoriumHours Int         @default(72)
+  faCloses        DfaFaCloses @default(playoffsStart)
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

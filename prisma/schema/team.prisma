@@ -32,6 +32,9 @@ model Team {
   waivers                  Waiver[]
   waiversClaimed           Waiver[]                  @relation("waiverClaimedBy")
   waiverClaims             WaiverClaim[]
+  dfaOffers                DfaOffer[]
+  dfaGroups                DfaOfferGroup[]
+  dfaStrengths             DfaTeamStrength[]
   capHolds                 CapHold[]
   importRows               ImportRow[]
   faOffers                 FreeAgencyOffer[]

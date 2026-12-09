@@ -1,4 +1,9 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { copyGlobalContracts } from '../draft/league-contracts';
+import {
+  assertStyleSwitchAllowed,
+  styleSwitchState,
+} from '../dynamic-fa/style';
 import { LeagueRole, Prisma } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { AppError } from '../../common/errors/appError';
@@ -96,6 +101,8 @@ export class LeagueService {
     const seasonStartYear = parseSeasonLabel(season);
     if (seasonStartYear) {
       await this.averageSalary.lockStartupSeason(league.id, seasonStartYear);
+      // Dynamic FA §16: the league's own copy of the global contracts.
+      await copyGlobalContracts(this.prisma, league.id, seasonStartYear);
     }
 
     return this.toSummary(league, LeagueRole.commissioner, null);
@@ -284,6 +291,15 @@ export class LeagueService {
         HttpStatus.BAD_REQUEST,
         'League setup can no longer be changed because players have already been brought in.',
       );
+    }
+
+    // Client answer 6: auction ↔ Dynamic only before the moratorium, never
+    // with anything pending.
+    if (
+      payload.freeAgencyStyle !== undefined &&
+      payload.freeAgencyStyle !== existing.freeAgencyStyle
+    ) {
+      await assertStyleSwitchAllowed(this.prisma, leagueId);
     }
 
     // Article 2 — CapService reads useCustomCapNumbers + customSalaryCap, not
@@ -496,6 +512,13 @@ export class LeagueService {
       setupLocked: settings.setupLocked,
       importDeadline: settings.importDeadline?.toISOString() ?? null,
       freeAgencyStyle: settings.freeAgencyStyle,
+      // The switch rule and its lock date, shown next to the setting.
+      freeAgencyStyleSwitch: await styleSwitchState(
+        this.prisma,
+        settings.leagueId,
+      ),
+      moratoriumHours: settings.moratoriumHours,
+      faCloses: settings.faCloses,
       trading: {
         salaryMatching: settings.salaryMatching,
         apronRules: settings.apronRules,

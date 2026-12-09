@@ -37,9 +37,9 @@ import {
   onOrBefore,
   ruleDatesFor,
   shortDate,
-  within,
 } from '../league/rule-dates';
 import { ContractActionsService } from '../contract-actions/contract-actions.service';
+import { TradeHooks, type TradeAssetLike } from './trade.hooks';
 import { EvaluateTradeDto } from './dto/evaluate-trade.dto';
 import { ProposeTradeDto, TradeAssetDto } from './dto/propose-trade.dto';
 import {
@@ -146,6 +146,7 @@ export class TradeService {
     private readonly news: NewsPublisher,
     private readonly notifications: NotificationService,
     private readonly contractActions: ContractActionsService,
+    private readonly hooks: TradeHooks,
   ) {}
 
   /**
@@ -160,10 +161,49 @@ export class TradeService {
       leaguePlayerId?: number | null;
       fromTeamId: number;
     }[],
+    opts: {
+      tradeId?: number | null;
+      signAndTradePlayerId?: number | null;
+    } = {},
   ) {
     for (const asset of assets) {
       if (asset.kind !== TradeAssetKind.player || !asset.leaguePlayerId)
         continue;
+      // Dynamic Free Agency: the sign-and-trade player himself is signed by
+      // the team holding his rights as the trade goes through.
+      if (asset.leaguePlayerId === opts.signAndTradePlayerId) continue;
+      // Extensions (6 months) and matched restricted free agents (1 year).
+      const blockedRow = await this.prisma.leaguePlayer.findUnique({
+        where: { id: asset.leaguePlayerId },
+        select: {
+          tradeBlockedUntil: true,
+          tradeBlockReason: true,
+          player: { select: { name: true } },
+        },
+      });
+      if (
+        blockedRow?.tradeBlockedUntil &&
+        blockedRow.tradeBlockedUntil > new Date()
+      ) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          `${blockedRow.player.name}: ${blockedRow.tradeBlockReason ?? 'He can’t be traded yet.'} Tradeable from ${blockedRow.tradeBlockedUntil.toISOString().slice(0, 10)}.`,
+        );
+      }
+      if (this.hooks.dfa) {
+        const why = await this.hooks.dfa.playerBlockedReason(
+          leagueId,
+          asset.leaguePlayerId,
+          asset.fromTeamId,
+          opts.tradeId ?? null,
+        );
+        if (why) {
+          throw new AppError(
+            HttpStatus.BAD_REQUEST,
+            `${blockedRow?.player.name ?? 'This player'}: ${why}`,
+          );
+        }
+      }
       const reason = await this.contractActions.blockedReason(
         leagueId,
         asset.fromTeamId,
@@ -194,7 +234,55 @@ export class TradeService {
       orderBy: { createdAt: 'desc' },
     });
 
-    return trades.map((trade) => this.toTrade(trade));
+    const snt = await this.signAndTradeTerms(trades.map((t) => t.id));
+    return trades.map((trade) => ({
+      ...this.toTrade(trade),
+      signAndTrade: snt.get(trade.id) ?? null,
+    }));
+  }
+
+  /**
+   * Dynamic FA §10: a sign-and-trade carries a label and the new contract's
+   * terms on the trade screen.
+   */
+  async signAndTradeTerms(tradeIds: number[]) {
+    if (!tradeIds.length) return new Map<number, unknown>();
+    const offers = await this.prisma.dfaOffer.findMany({
+      where: { sntTradeId: { in: tradeIds }, isSignAndTrade: true },
+      select: {
+        id: true,
+        sntTradeId: true,
+        status: true,
+        contractType: true,
+        salaries: true,
+        playerOption: true,
+        teamOption: true,
+        teamId: true,
+        sntRightsTeamId: true,
+        leaguePlayerId: true,
+        leaguePlayer: { select: { player: { select: { name: true } } } },
+      },
+    });
+    return new Map<number, unknown>(
+      offers.map((o) => [
+        o.sntTradeId!,
+        {
+          label: 'Sign-and-trade',
+          offerId: o.id,
+          status: o.status,
+          leaguePlayerId: o.leaguePlayerId,
+          playerName: o.leaguePlayer.player.name,
+          signingTeamId: o.sntRightsTeamId,
+          receivingTeamId: o.teamId,
+          contractType: o.contractType,
+          salaries: o.salaries,
+          years: o.salaries.length,
+          total: o.salaries.reduce((s, x) => s + x, 0),
+          playerOption: o.playerOption,
+          teamOption: o.teamOption,
+        },
+      ]),
+    );
   }
 
   async findOne(leagueId: number, tradeId: number) {
@@ -238,7 +326,12 @@ export class TradeService {
       evaluation = this.judge(sides, teams, league);
     }
 
-    return { ...this.toTrade(trade), evaluation };
+    const snt = await this.signAndTradeTerms([trade.id]);
+    return {
+      ...this.toTrade(trade),
+      evaluation,
+      signAndTrade: snt.get(trade.id) ?? null,
+    };
   }
 
   /**
@@ -283,6 +376,15 @@ export class TradeService {
     const league = await this.leagueState(leagueId);
     const assets = await this.resolveAssets(leagueId, payload, league);
     await this.assertPlayersTradeable(leagueId, assets);
+    // §13: the proposing team handles its own live offers first.
+    if (this.hooks.dfa && proposerTeamId) {
+      await this.hooks.dfa.assertNoConflicts(
+        leagueId,
+        assets,
+        [proposerTeamId],
+        null,
+      );
+    }
     const sides = await this.buildSides(leagueId, teams, assets, league);
 
     const checks = checkTrade(sides, {
@@ -570,6 +672,25 @@ export class TradeService {
     }
     await this.assertMayManage(leagueId, teamId, userId);
 
+    if (accept && this.hooks.dfa) {
+      const assets = await this.prisma.tradeAsset.findMany({
+        where: { tradeId },
+        select: {
+          kind: true,
+          fromTeamId: true,
+          toTeamId: true,
+          leaguePlayerId: true,
+          salary: true,
+        },
+      });
+      await this.hooks.dfa.assertNoConflicts(
+        leagueId,
+        assets as TradeAssetLike[],
+        [teamId],
+        tradeId,
+      );
+    }
+
     await this.prisma.tradeTeam.update({
       where: { id: side.id },
       data: {
@@ -584,6 +705,7 @@ export class TradeService {
         where: { id: tradeId },
         data: { status: TradeStatus.declined },
       });
+      await this.hooks.dfa?.onClosed(leagueId, tradeId, 'declined');
       return this.findOne(leagueId, tradeId);
     }
 
@@ -594,6 +716,16 @@ export class TradeService {
     const allAccepted = answers.every(
       (row) => row.response === TradeResponse.accepted,
     );
+
+    if (
+      allAccepted &&
+      this.hooks.dfa &&
+      (await this.hooks.dfa.onAllAccepted(leagueId, tradeId))
+    ) {
+      // A sign-and-trade: Team A's acceptance sends the contract to the
+      // player; the trade itself goes through only if he picks it.
+      return this.findOne(leagueId, tradeId);
+    }
 
     if (allAccepted) {
       if (trade.requiresApproval) {
@@ -639,6 +771,7 @@ export class TradeService {
       where: { id: tradeId },
       data: { status: TradeStatus.withdrawn },
     });
+    await this.hooks.dfa?.onClosed(leagueId, tradeId, 'withdrawn');
     return this.findOne(leagueId, tradeId);
   }
 
@@ -730,7 +863,11 @@ export class TradeService {
    * Moves everything. One transaction, because a trade that half happened is
    * worse than one that did not: a player on two rosters, or on none.
    */
-  private async process(leagueId: number, tradeId: number) {
+  private async process(
+    leagueId: number,
+    tradeId: number,
+    opts: { signAndTrade?: boolean } = {},
+  ) {
     const trade = await this.prisma.trade.findFirstOrThrow({
       where: { id: tradeId, leagueId },
       select: {
@@ -844,6 +981,17 @@ export class TradeService {
       rookieMinimum: league.rookieMinimum,
     };
     const finalChecks = checkTrade(sidesBefore, ruleContext);
+
+    // §13: nothing goes through that would break a team's live offers or
+    // agreed deals; each team resolves its own before this point.
+    if (this.hooks.dfa && !opts.signAndTrade) {
+      await this.hooks.dfa.assertNoConflicts(
+        leagueId,
+        trade.assets as unknown as TradeAssetLike[],
+        trade.teams.map((row) => row.teamId),
+        tradeId,
+      );
+    }
 
     if (!tradeIsLegal(finalChecks)) {
       const blocking = blockingChecks(finalChecks);
@@ -1076,6 +1224,218 @@ export class TradeService {
     });
 
     return this.findOne(leagueId, tradeId);
+  }
+
+  // ------------------------------------------------------------------
+  // Dynamic Free Agency sign-and-trades (spec §10)
+  // ------------------------------------------------------------------
+
+  /**
+   * Team B's labelled sign-and-trade: the player (from Team A, at the
+   * contract's Year 1) plus Team B's package. Judged like any trade (salary
+   * matching, aprons); Team A answers it on the trade screen.
+   */
+  async proposeSignAndTrade(
+    leagueId: number,
+    userId: number,
+    input: {
+      leaguePlayerId: number;
+      rightsTeamId: number;
+      teamId: number;
+      year1: number;
+      package: ProposeTradeDto['assets'];
+      message: string;
+    },
+  ) {
+    const league = await this.leagueState(leagueId);
+    const payload: ProposeTradeDto = {
+      assets: [
+        {
+          kind: TradeAssetKind.player,
+          fromTeamId: input.rightsTeamId,
+          toTeamId: input.teamId,
+          leaguePlayerId: input.leaguePlayerId,
+        } as ProposeTradeDto['assets'][number],
+        ...input.package,
+      ],
+      message: input.message,
+    };
+    const assets = await this.resolveAssets(leagueId, payload, league);
+    for (const a of assets) {
+      if (a.leaguePlayerId === input.leaguePlayerId) a.salary = input.year1;
+    }
+    await this.assertPlayersTradeable(leagueId, assets, {
+      signAndTradePlayerId: input.leaguePlayerId,
+    });
+    const teams = await this.prisma.team.findMany({
+      where: {
+        id: {
+          in: [
+            input.rightsTeamId,
+            input.teamId,
+            ...input.package.flatMap((a) => [a.fromTeamId, a.toTeamId]),
+          ],
+        },
+        leagueId,
+      },
+      select: { id: true, name: true, abbr: true },
+    });
+    const sides = await this.buildSides(leagueId, teams, assets, league);
+    const checks = checkTrade(sides, {
+      cap: league.cap,
+      salaryMatching: league.salaryMatching,
+      apronRules: league.apronRules,
+      deadlinePassed: league.deadlinePassed,
+      deadlineLabel: league.deadlineLabel,
+      rosterMinimum: league.rosterMinimum,
+      rookieMinimum: league.rookieMinimum,
+    });
+    const created = await this.prisma.trade.create({
+      data: {
+        leagueId,
+        proposedById: userId,
+        message: input.message,
+        requiresApproval: false,
+        checks: checks as unknown as Prisma.InputJsonValue,
+        teams: {
+          create: teams.map((team) => ({
+            teamId: team.id,
+            response:
+              team.id === input.teamId
+                ? TradeResponse.accepted
+                : TradeResponse.pending,
+            respondedById: team.id === input.teamId ? userId : null,
+            respondedAt: team.id === input.teamId ? new Date() : null,
+          })),
+        },
+        assets: {
+          create: assets.map((asset) => ({
+            kind: asset.kind,
+            fromTeamId: asset.fromTeamId,
+            toTeamId: asset.toTeamId,
+            leaguePlayerId: asset.leaguePlayerId,
+            tradeExceptionId: asset.tradeExceptionId,
+            draftPickId: asset.draftPickId,
+            salary: asset.salary,
+            protectedTopN: asset.protectedTopN,
+            protectionOutcome: asset.protectionOutcome,
+            protectionFinalYear: asset.protectionFinalYear,
+            protectionNote: asset.protectionNote,
+          })),
+        },
+      },
+      select: { id: true },
+    });
+    await this.notifyRecipients(
+      leagueId,
+      created.id,
+      teams.map((t) => t.id),
+      input.teamId,
+    );
+    return { tradeId: created.id, checks, legal: tradeIsLegal(checks) };
+  }
+
+  /** Re-judges a sign-and-trade after Team B revises the contract (§10 step 6). */
+  async rejudgeSignAndTrade(
+    leagueId: number,
+    tradeId: number,
+    leaguePlayerId: number,
+    year1: number,
+  ) {
+    await this.prisma.tradeAsset.updateMany({
+      where: { tradeId, leaguePlayerId, kind: TradeAssetKind.player },
+      data: { salary: year1 },
+    });
+    const trade = await this.prisma.trade.findFirstOrThrow({
+      where: { id: tradeId, leagueId },
+      select: {
+        teams: {
+          select: { team: { select: { id: true, name: true, abbr: true } } },
+        },
+        assets: {
+          select: {
+            kind: true,
+            fromTeamId: true,
+            toTeamId: true,
+            salary: true,
+            leaguePlayerId: true,
+            tradeExceptionId: true,
+            leaguePlayer: {
+              select: {
+                tradeAcquiredAt: true,
+                slotType: true,
+                player: { select: { name: true } },
+              },
+            },
+          },
+        },
+      },
+    });
+    const league = await this.leagueState(leagueId);
+    const sides = await this.buildSides(
+      leagueId,
+      trade.teams.map((t) => t.team),
+      trade.assets.map((a) => ({
+        kind: a.kind,
+        fromTeamId: a.fromTeamId,
+        toTeamId: a.toTeamId,
+        salary: a.salary,
+        leaguePlayerId: a.leaguePlayerId,
+        playerName: a.leaguePlayer?.player.name ?? null,
+        tradeAcquiredAt: a.leaguePlayer?.tradeAcquiredAt ?? null,
+        slotType: a.leaguePlayer?.slotType ?? null,
+        tradeExceptionId: a.tradeExceptionId,
+      })),
+      league,
+    );
+    const checks = checkTrade(sides, {
+      cap: league.cap,
+      salaryMatching: league.salaryMatching,
+      apronRules: league.apronRules,
+      deadlinePassed: league.deadlinePassed,
+      deadlineLabel: league.deadlineLabel,
+      rosterMinimum: league.rosterMinimum,
+      rookieMinimum: league.rookieMinimum,
+    });
+    await this.prisma.trade.update({
+      where: { id: tradeId },
+      data: { checks: checks as unknown as Prisma.InputJsonValue },
+    });
+    return { legal: tradeIsLegal(checks), checks };
+  }
+
+  /** Sends a re-judged sign-and-trade back to Team A for a new answer. */
+  async reopenSignAndTrade(tradeId: number, rightsTeamId: number) {
+    await this.prisma.$transaction([
+      this.prisma.trade.update({
+        where: { id: tradeId },
+        data: { status: TradeStatus.proposed },
+      }),
+      this.prisma.tradeTeam.updateMany({
+        where: { tradeId, teamId: rightsTeamId },
+        data: {
+          response: TradeResponse.pending,
+          respondedAt: null,
+          respondedById: null,
+        },
+      }),
+    ]);
+  }
+
+  /** The player picked it and Team A has signed him: the trade goes through (§10 step 8). */
+  async processSignAndTrade(leagueId: number, tradeId: number) {
+    return this.process(leagueId, tradeId, { signAndTrade: true });
+  }
+
+  /** Team A pulled its approval, or the offer ended: the trade is closed. */
+  async closeSignAndTrade(tradeId: number) {
+    await this.prisma.trade.updateMany({
+      where: {
+        id: tradeId,
+        status: { in: [TradeStatus.proposed, TradeStatus.accepted] },
+      },
+      data: { status: TradeStatus.withdrawn },
+    });
   }
 
   async exceptions(leagueId: number, teamId?: number) {
@@ -1677,12 +2037,10 @@ export class TradeService {
     const afterDeadline =
       !onOrBefore(dates.tradeDeadline.start, now) &&
       now < dayAfter(dates.finalsEnd.start);
-    const moratorium = within(dates.freeAgencyMoratorium, now);
+    // Dynamic FA (spec §13): trading stays open through the moratorium.
     const closedLabel = afterDeadline
       ? `${deadline?.title ?? 'trade deadline'}, ${shortDate(dates.tradeDeadline.start)}; trading reopens ${shortDate(dayAfter(dates.finalsEnd.start))}`
-      : moratorium
-        ? `free agency moratorium, ${shortDate(dates.freeAgencyMoratorium.start)} – ${shortDate(dates.freeAgencyMoratorium.end ?? dates.freeAgencyMoratorium.start)}`
-        : null;
+      : null;
 
     return {
       seasonStartYear,
@@ -1702,7 +2060,7 @@ export class TradeService {
         league.settings?.allowTradingTradeExceptions ?? false,
       commissionerTradeApproval:
         league.settings?.commissionerTradeApproval ?? false,
-      deadlinePassed: afterDeadline || moratorium,
+      deadlinePassed: afterDeadline,
       deadlineLabel: closedLabel ?? deadline?.title ?? null,
     };
   }

@@ -37,7 +37,11 @@ model LeaguePlayer {
   // two-month aggregation wait is measured from it. Null for a player who has
   // never been traded, and for one absorbed into cap room, which the rule
   // exempts. Cleared when he leaves the team by any other route.
-  tradeAcquiredAt DateTime?
+  tradeAcquiredAt   DateTime?
+  // Dynamic FA: no trades until this moment (new signing: Dec 15 or 3
+  // months later; extension: 6 months; matched restricted free agent: 1 year).
+  tradeBlockedUntil DateTime?
+  tradeBlockReason  String?
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -53,6 +57,9 @@ model LeaguePlayer {
   tradeAssets              TradeAsset[]
   tradeBlockEntry          TradeBlockEntry?
   waivers                  Waiver[]
+  dfaTrait                 DfaAgentTrait?
+  dfaProfiles              DfaProfile[]
+  dfaOffers                DfaOffer[]
 
   // One row per player per league: an import that produces two contract rows
   // for the same player is refused here as well as in the preview.

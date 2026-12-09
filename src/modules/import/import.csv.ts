@@ -18,6 +18,8 @@ const FIXED_COLUMNS = [
   'contract_type',
   'signed_via',
   'signed_season',
+  // Dynamic FA §17, optional: last season's team record.
+  'previous_record',
 ] as const;
 
 type FixedColumn = (typeof FIXED_COLUMNS)[number];
@@ -128,6 +130,7 @@ export function readImportFile(text: string): ReadFileResult {
       contractType: at(line, 'contract_type'),
       signedVia: at(line, 'signed_via'),
       signedSeason: at(line, 'signed_season'),
+      previousRecord: at(line, 'previous_record'),
       seasons: cells,
     } satisfies RawRow;
   });

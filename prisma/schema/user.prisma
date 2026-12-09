@@ -31,4 +31,7 @@ model User {
   dpeRequested          DisabledPlayerException[] @relation("dpeRequested")
   dpeDecided            DisabledPlayerException[] @relation("dpeDecided")
   waiverClaimsMade      WaiverClaim[]             @relation("waiverClaimsMade")
+  rankingImports        RankingImport[]           @relation("rankingImports")
+  agentSettingsUpdated  PlayerAgentSettings[]     @relation("playerAgentSettingsUpdated")
+  pushSubscriptions     PushSubscription[]
 }

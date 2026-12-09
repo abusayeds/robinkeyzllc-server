@@ -188,6 +188,11 @@ export function autoHeadline(
         : 'Commissioner vetoes trade';
     }
 
+    // Dynamic Free Agency posts carry their own sentence in the summary.
+    case NewsItemType.leak:
+    case NewsItemType.market:
+      return payload.summary ?? 'Free agency update';
+
     default:
       return 'League news';
   }

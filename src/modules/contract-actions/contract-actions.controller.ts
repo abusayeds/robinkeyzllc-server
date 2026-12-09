@@ -94,29 +94,7 @@ export class ContractActionsController {
       userId,
       body.mode,
     );
-    this.ok(
-      res,
-      body.mode === 'extend'
-        ? 'Qualifying offer extended'
-        : 'Qualifying offer withdrawn',
-      data,
-    );
-  }
-
-  // The player accepts his qualifying offer. Recorded by a commissioner, as
-  // with every other signing.
-  @Post('players/:leaguePlayerId/qualifying-offer/accept')
-  @LeagueAuth(leagueRole.commissioner, leagueRole.coCommissioner)
-  async acceptQualifyingOffer(
-    @Res() res: Response,
-    @Param('leagueId', ParseIntPipe) leagueId: number,
-    @Param('leaguePlayerId', ParseIntPipe) leaguePlayerId: number,
-  ) {
-    this.ok(
-      res,
-      'Qualifying offer accepted',
-      await this.actions.acceptQualifyingOffer(leagueId, leaguePlayerId),
-    );
+    this.ok(res, 'Qualifying offer extended', data);
   }
 
   @Post('teams/:teamId/players/:leaguePlayerId/convert')

@@ -9,10 +9,17 @@ model Notification {
   readAt    DateTime?
   createdAt DateTime         @default(now())
 
+  // Spec §14 web push, sent from an outbox: every free agency notification
+  // is written here first (often inside the move's own transaction) and the
+  // push job sends it afterwards, so a rolled-back move never pushes.
+  // Null = not handled yet; set once sent (or nothing to send to).
+  pushedAt DateTime?
+
   user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   league League? @relation(fields: [leagueId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
   @@index([userId, readAt])
   @@index([leagueId])
+  @@index([pushedAt, type])
 }

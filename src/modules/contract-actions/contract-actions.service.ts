@@ -531,6 +531,28 @@ export class ContractActionsService {
     );
   }
 
+  /**
+   * Dynamic Free Agency §4: the player agent decides a player option at the
+   * option deadline (opt out when his projected ask is at least 10% above the
+   * option salary). Opting out takes the season and those after it off the
+   * contract, exactly like a declined option, and he becomes a free agent
+   * with his team holding his rights. Also used when an extension counts as
+   * picking up the option (§8).
+   */
+  async agentDecidesOption(
+    leagueId: number,
+    contractId: number,
+    optionYear: number,
+    decision: OptionDecision,
+  ) {
+    const { year } = await this.seasonOf(leagueId);
+    await this.applyOption(leagueId, contractId, optionYear, decision, true, year);
+    await this.prisma.contractYear.updateMany({
+      where: { contractId, seasonStartYear: optionYear },
+      data: { optionDecision: decision, optionDecidedAt: new Date(), optionAutoDecided: true },
+    });
+  }
+
   // ------------------------------------------------ 3.6 Qualifying offers
 
   async qualifyingOffer(
@@ -538,7 +560,7 @@ export class ContractActionsService {
     teamId: number,
     leaguePlayerId: number,
     userId: number,
-    mode: 'extend' | 'withdraw',
+    mode: 'extend',
   ) {
     await this.assertMayAct(leagueId, teamId, userId);
     const { action, view, loaded, qoAmount } = await this.requireAction(
@@ -550,49 +572,29 @@ export class ContractActionsService {
     if (action.detail?.mode !== mode) {
       throw new AppError(
         HttpStatus.BAD_REQUEST,
-        mode === 'extend'
-          ? 'A qualifying offer is already out.'
-          : 'There is no qualifying offer to withdraw.',
+        'A qualifying offer is already out. Issuing one is final.',
       );
     }
     const contractId = view.contract!.id;
 
-    if (mode === 'extend') {
-      await this.prisma.contract.update({
-        where: { id: contractId },
-        data: {
-          rfaOnExpiry: true,
-          qualifyingOfferStatus: QualifyingOfferStatus.extended,
-          qualifyingOfferAmount: qoAmount,
-          qualifyingOfferAt: new Date(),
-        },
-      });
-    } else {
-      await this.prisma.$transaction(async (tx) => {
-        await tx.contract.update({
-          where: { id: contractId },
-          data: {
-            rfaOnExpiry: false,
-            qualifyingOfferStatus: QualifyingOfferStatus.withdrawn,
-          },
-        });
-        // He is unrestricted now, so offers on him are ordinary offers.
-        await tx.freeAgencyOffer.updateMany({
-          where: { leaguePlayerId, status: 'pending', isOfferSheet: true },
-          data: { isOfferSheet: false, matchTeamId: null },
-        });
-      });
-    }
+    // Dynamic FA (spec §9): issuing is final. The QO then stands as a
+    // one-year offer from his team, scored like any other.
+    await this.prisma.contract.update({
+      where: { id: contractId },
+      data: {
+        rfaOnExpiry: true,
+        qualifyingOfferStatus: QualifyingOfferStatus.extended,
+        qualifyingOfferAmount: qoAmount,
+        qualifyingOfferAt: new Date(),
+      },
+    });
 
     // A free agent already carrying a hold has it worked out again: the
     // qualifying offer is its floor while it stands (V6 2.3).
     if (view.status === LeaguePlayerStatus.rightsHeld) {
       await this.prisma.capHold.updateMany({
         where: { leaguePlayerId, teamId, seasonStartYear: loaded.year },
-        data:
-          mode === 'extend'
-            ? { isQualifyingOffer: true, qualifyingOffer: qoAmount }
-            : { isQualifyingOffer: false, qualifyingOffer: null },
+        data: { isQualifyingOffer: true, qualifyingOffer: qoAmount },
       });
       await this.capHolds.recalculate(leagueId, loaded.year);
     }
@@ -676,7 +678,7 @@ export class ContractActionsService {
           leaguePlayerId,
           teamId,
           contractType: ContractType.standard,
-          signedVia: SignedVia.capSpace,
+          signedVia: SignedVia.birdRights,
           source: ContractSource.signing,
           signedSeasonStartYear: year,
           startSeasonStartYear: year,

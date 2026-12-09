@@ -6,9 +6,11 @@ export class TeamOptionDto {
   decision!: OptionDecision;
 }
 
+// Dynamic FA (spec §9): issuing a qualifying offer is final, so there is no
+// withdraw mode.
 export class QualifyingOfferDto {
-  @IsIn(['extend', 'withdraw'])
-  mode!: 'extend' | 'withdraw';
+  @IsIn(['extend'])
+  mode!: 'extend';
 }
 
 export class SignDraftPickDto {

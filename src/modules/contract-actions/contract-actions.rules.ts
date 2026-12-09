@@ -169,17 +169,8 @@ export function tradeAction(
     );
   }
 
-  const moratorium = d[CalendarKey.freeAgencyMoratorium];
-  if (
-    onOrAfter(moratorium.start, now) &&
-    onOrBefore(moratorium.end ?? moratorium.start, now)
-  ) {
-    return disabled(
-      'trade',
-      'Trade',
-      `Trading is closed during the free agency moratorium (${date(moratorium.start)} – ${date(moratorium.end ?? moratorium.start)}).`,
-    );
-  }
+  // Dynamic FA (spec §13): trades are allowed through the draft, the
+  // moratorium and free agency, so teams can clear space by trade.
 
   const c = p.contract!;
   const signedThisYear =
@@ -370,21 +361,10 @@ export function qualifyingOfferAction(
   const end = c.endSeasonStartYear;
   const opens = dayAfter(at(dates(end), CalendarKey.finalsEnd));
   const extendBy = at(dates(end + 1), CalendarKey.qualifyingOfferDeadline);
-  const withdrawBy = at(
-    dates(end + 1),
-    CalendarKey.qualifyingOfferWithdrawDeadline,
-  );
 
-  if (qoExtended(c)) {
-    if (c.qualifyingOfferStatus === 'accepted' || p.signedOfferSheet)
-      return null;
-    if (!onOrBefore(withdrawBy, now)) return null;
-    return shown('qualifyingOffer', 'Withdraw Qualifying Offer', {
-      mode: 'withdraw',
-      amount: c.qualifyingOfferAmount ?? amount,
-      deadline: withdrawBy,
-    });
-  }
+  // Dynamic FA (spec §9): issuing a qualifying offer is final. Once out it
+  // stands as his team's one-year offer and can't be withdrawn.
+  if (qoExtended(c)) return null;
 
   if (!willBeRestricted(p)) return null;
   if (c.qualifyingOfferStatus === 'withdrawn') return null;

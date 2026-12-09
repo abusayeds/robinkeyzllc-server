@@ -104,9 +104,11 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 0,
   },
   {
+    // Dynamic FA: unsigned qualifying-offer players sign their QO today.
+    key: CalendarKey.complianceDeadline,
     title: 'Final Roster / Cap Compliance Deadline',
     phase: CalendarPhase.roster,
-    description: 'All teams must be in full roster and salary cap compliance.',
+    description: 'All teams must be in full roster and salary cap compliance. Restricted free agents still unsigned sign their qualifying offer automatically.',
     month: 10,
     day: 6,
     yearOffset: 0,
@@ -115,7 +117,7 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     key: CalendarKey.veteranExtensionDeadline,
     title: 'Veteran Contract Extension Deadline',
     phase: CalendarPhase.contracts,
-    description: 'Last day to sign eligible veteran contract extensions.',
+    description: 'Veteran extensions follow the NBA timing rule: a player with 2+ years left can extend only in the offseason, through today; a player in his final contract year can extend any time until the new league year.',
     month: 10,
     day: 19,
     yearOffset: 0,
@@ -166,9 +168,11 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 1,
   },
   {
+    key: CalendarKey.playoffsStart,
     title: 'Fantasy Playoffs Begin',
     phase: CalendarPhase.playoffs,
-    description: "The league's fantasy playoffs begin.",
+    description:
+      "The league's fantasy playoffs begin. Free agency closes (unless the commissioner closes it at the trade deadline).",
     month: 3,
     day: 15,
     yearOffset: 1,
@@ -198,26 +202,16 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
   // qualifying offer deadline and free agency sit relative to those here.
   {
     key: CalendarKey.freeAgencyMoratorium,
-    title: 'Free Agency Moratorium',
+    title: 'Moratorium Opens',
     // Not the freeAgency phase: free agency reads that phase as open.
     phase: CalendarPhase.offseason,
     description:
-      'Teams may agree to terms but not sign. Trading is closed until it ends.',
+      '72 hours before free agency opens (the commissioner can set 48). Every team can send offers and players counter, but no deal can be agreed. Market temperature is applied to asks.',
     month: 7,
-    day: 17,
+    day: 16,
     yearOffset: 0,
     endMonth: 7,
     endDay: 18,
-  },
-  {
-    key: CalendarKey.qualifyingOfferWithdrawDeadline,
-    title: 'Qualifying Offer Withdrawal Deadline',
-    phase: CalendarPhase.contracts,
-    description:
-      'Last day a team may withdraw a qualifying offer, unless the player has accepted it or signed an offer sheet.',
-    month: 7,
-    day: 30,
-    yearOffset: 0,
   },
   {
     key: CalendarKey.rookieOptionDeadline,

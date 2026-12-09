@@ -95,9 +95,10 @@ describe('3.3 Trade', () => {
       'shown',
     );
   });
-  it('is closed during the moratorium', () => {
-    expect(tradeAction(player(), Y, dates, on('2026-07-17'))?.reason).toMatch(
-      /moratorium/,
+  // Dynamic FA §13: trades stay open through the moratorium so teams can clear space.
+  it('is open during the moratorium', () => {
+    expect(tradeAction(player(), Y, dates, on('2026-07-17'))?.state).toBe(
+      'shown',
     );
   });
   it('waits until Dec 15 for a summer signing', () => {
@@ -325,25 +326,13 @@ describe('3.6 Qualifying offer', () => {
       qualifyingOfferAction(p, Y, dates, on('2027-04-10'), 5e6)?.state,
     ).toBe('shown');
   });
-  it('withdraw: once extended, until the withdrawal deadline or an offer sheet', () => {
+  it('Dynamic FA: once issued, a qualifying offer is final (no withdraw)', () => {
     const p = rfa(
       { qualifyingOfferStatus: 'extended', qualifyingOfferAmount: 5e6 },
       { status: 'rightsHeld' },
     );
     expect(
-      qualifyingOfferAction(p, Y + 1, dates, on('2027-07-30'), null)?.label,
-    ).toBe('Withdraw Qualifying Offer');
-    expect(
-      qualifyingOfferAction(p, Y + 1, dates, on('2027-07-31'), null),
-    ).toBeNull();
-    expect(
-      qualifyingOfferAction(
-        { ...p, signedOfferSheet: true },
-        Y + 1,
-        dates,
-        on('2027-07-20'),
-        null,
-      ),
+      qualifyingOfferAction(p, Y + 1, dates, on('2027-07-10'), null),
     ).toBeNull();
   });
 });

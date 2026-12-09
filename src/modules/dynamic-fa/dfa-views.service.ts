@@ -1,0 +1,588 @@
+import { HttpStatus, Injectable } from '@nestjs/common';
+import {
+  DfaOfferKind,
+  DfaOfferStatus,
+  DfaProfileStatus,
+  Role,
+} from '@prisma/client';
+import { AppError } from '../../common/errors/appError';
+import { PrismaService } from '../../prisma/prisma.service';
+import { DfaContextService } from './dfa-context.service';
+import { DfaOffersService, FUNDING_LABEL } from './dfa-offers.service';
+import { DfaTradesService } from './dfa-trades.service';
+
+/**
+ * §15 visibility. While a player is on the market every owner sees his asking
+ * range and breakdown card, and each team its own offers; nobody (not even the
+ * commissioner or Super Admin) sees anything else live. After he signs, the
+ * Signed Players tab shows his deal and a View: owners see every team's final
+ * offer sorted best to worst for him (without scores) and the "why he chose"
+ * note; the commissioner and Super Admin see everything.
+ */
+@Injectable()
+export class DfaViewsService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly ctx: DfaContextService,
+    private readonly offers: DfaOffersService,
+    private readonly trades: DfaTradesService,
+  ) {}
+
+  /** Status of the league's free agency, for every page's header. */
+  async status(leagueId: number, now = new Date()) {
+    const clock = await this.ctx.clock(leagueId, now);
+    const market = await this.prisma.dfaMarket.findUnique({
+      where: {
+        leagueId_seasonStartYear: {
+          leagueId,
+          seasonStartYear: clock.seasonStartYear,
+        },
+      },
+      select: {
+        temperature: true,
+        temperaturePct: true,
+        startedLate: true,
+        pausedAt: true,
+        openedAt: true,
+        inSeasonAt: true,
+        closedAt: true,
+      },
+    });
+    const mode = await this.offers.modeFor(clock);
+    return {
+      style: clock.style,
+      seasonStartYear: clock.seasonStartYear,
+      phase: clock.phase,
+      mode,
+      paused: clock.paused,
+      pausedAt: clock.pausedAt,
+      // The temperature is announced in the news when the moratorium opens.
+      temperature: market?.temperature ?? null,
+      temperaturePct: market?.temperature ? market.temperaturePct : null,
+      startedLate: market?.startedLate ?? false,
+      dates: {
+        ownWindowAt: clock.ownWindowAt,
+        moratoriumAt: clock.moratoriumAt,
+        openAt: clock.openAt,
+        inSeasonAt: clock.inSeasonAt,
+        closesAt: clock.closesAt,
+        complianceAt: clock.complianceAt,
+        optionDeadlineAt: clock.optionDeadlineAt,
+        qoDeadlineAt: clock.qoDeadlineAt,
+      },
+      moratoriumHours: clock.moratoriumHours,
+      faCloses: clock.faCloses,
+    };
+  }
+
+  /**
+   * The free agency page: every player on the market with his asking range
+   * and breakdown card, his rank (read-only, from the Super Admin import) and,
+   * when a team is given, that team's own offer.
+   */
+  async board(
+    leagueId: number,
+    userId: number,
+    teamId: number | null,
+    now = new Date(),
+  ) {
+    const clock = await this.ctx.requireDynamic(leagueId, now);
+    if (teamId) await this.offers.assertTeamMember(leagueId, teamId, userId);
+    const market = await this.prisma.dfaMarket.findUnique({
+      where: {
+        leagueId_seasonStartYear: {
+          leagueId,
+          seasonStartYear: clock.seasonStartYear,
+        },
+      },
+      select: { id: true },
+    });
+    const status = await this.status(leagueId, now);
+    if (!market) return { status, players: [] };
+
+    const profiles = await this.prisma.dfaProfile.findMany({
+      where: {
+        marketId: market.id,
+        status: { in: [DfaProfileStatus.onMarket, DfaProfileStatus.agreed] },
+      },
+      orderBy: [{ rank: { sort: 'asc', nulls: 'last' } }, { ask: 'desc' }],
+      select: {
+        id: true,
+        leaguePlayerId: true,
+        status: true,
+        rank: true,
+        age: true,
+        isTop15: true,
+        minimumTrack: true,
+        isRestricted: true,
+        homeTeamId: true,
+        yearsWanted: true,
+        wantsOption: true,
+        rangeLow: true,
+        rangeHigh: true,
+        marketValue: true,
+        marketBasis: true,
+        agePct: true,
+        temperaturePct: true,
+        bumpPct: true,
+        dropsApplied: true,
+        nearingAlertAt: true,
+        decisionAt: true,
+        chosenOfferId: true,
+        leaguePlayer: {
+          select: {
+            player: {
+              select: { id: true, name: true, position: true, headshot: true },
+            },
+          },
+        },
+      },
+    });
+
+    const own = teamId
+      ? await this.prisma.dfaOffer.findMany({
+          where: {
+            leagueId,
+            teamId,
+            seasonStartYear: clock.seasonStartYear,
+            kind: { in: [DfaOfferKind.freeAgency, DfaOfferKind.ownWindow] },
+          },
+          orderBy: { id: 'desc' },
+        })
+      : [];
+    const ownByPlayer = new Map<number, (typeof own)[number]>();
+    for (const o of own) {
+      // The free agency row wins over the own-window one it carried over.
+      const cur = ownByPlayer.get(o.leaguePlayerId);
+      if (!cur || o.kind === DfaOfferKind.freeAgency)
+        ownByPlayer.set(o.leaguePlayerId, o);
+    }
+
+    // Agreed deals are announced in the news, so their team is public.
+    const chosenIds = profiles
+      .map((p) => p.chosenOfferId)
+      .filter((x): x is number => !!x);
+    const chosen = chosenIds.length
+      ? await this.prisma.dfaOffer.findMany({
+          where: { id: { in: chosenIds } },
+          select: {
+            id: true,
+            team: { select: { id: true, name: true, abbr: true, logo: true } },
+          },
+        })
+      : [];
+    const chosenTeam = new Map(chosen.map((c) => [c.id, c.team]));
+    const teams = await this.prisma.team.findMany({
+      where: { leagueId },
+      select: { id: true, name: true, abbr: true, logo: true },
+    });
+    const teamById = new Map(teams.map((t) => [t.id, t]));
+
+    const players = profiles.map((p) => {
+      const o = ownByPlayer.get(p.leaguePlayerId);
+      const basis = p.marketBasis as { basis?: string } | null;
+      return {
+        profileId: p.id,
+        leaguePlayerId: p.leaguePlayerId,
+        player: p.leaguePlayer.player,
+        status: p.status,
+        rank: p.rank,
+        age: p.age,
+        minimumTrack: p.minimumTrack,
+        isRestricted: p.isRestricted,
+        homeTeam: p.homeTeamId ? (teamById.get(p.homeTeamId) ?? null) : null,
+        askingRange: { low: p.rangeLow, high: p.rangeHigh },
+        wants: { years: p.yearsWanted, playerOption: p.wantsOption },
+        breakdown: {
+          marketValue: p.marketValue,
+          basis: basis?.basis ?? null,
+          agePct: p.agePct,
+          temperaturePct: p.temperaturePct,
+          interestBumpPct: p.bumpPct,
+          dropsApplied: p.dropsApplied,
+          isTop15: p.isTop15,
+        },
+        // A nearing alert is sent to the teams in talks only; each team sees
+        // it on its own offer, never on the board.
+        agreedWith:
+          p.status === DfaProfileStatus.agreed && p.chosenOfferId
+            ? (chosenTeam.get(p.chosenOfferId) ?? null)
+            : null,
+        myOffer: o
+          ? {
+              ...this.offers.ownView(o),
+              fundingLabel: FUNDING_LABEL[o.funding],
+              nearingDecision:
+                !!p.nearingAlertAt && !!p.decisionAt && p.decisionAt > now,
+              decisionAt:
+                !!p.nearingAlertAt && p.decisionAt && p.decisionAt > now
+                  ? p.decisionAt
+                  : null,
+            }
+          : null,
+      };
+    });
+    return { status, players };
+  }
+
+  /** One team's offers across the market, for its "My offers" list. */
+  async myOffers(
+    leagueId: number,
+    teamId: number,
+    userId: number,
+    now = new Date(),
+  ) {
+    const clock = await this.ctx.requireDynamic(leagueId, now);
+    await this.offers.assertTeamMember(leagueId, teamId, userId);
+    const rows = await this.prisma.dfaOffer.findMany({
+      where: {
+        leagueId,
+        teamId,
+        seasonStartYear: {
+          in: [clock.seasonStartYear, clock.seasonStartYear - 1],
+        },
+      },
+      orderBy: { updatedAt: 'desc' },
+      include: {
+        leaguePlayer: {
+          select: {
+            player: { select: { id: true, name: true, position: true } },
+          },
+        },
+        profile: { select: { nearingAlertAt: true, decisionAt: true } },
+      },
+    });
+    return rows.map((o) => ({
+      ...this.offers.ownView(o),
+      fundingLabel: FUNDING_LABEL[o.funding],
+      isSignAndTrade: o.isSignAndTrade,
+      sntTradeId: o.sntTradeId,
+      leaguePlayerId: o.leaguePlayerId,
+      player: o.leaguePlayer.player,
+      seasonStartYear: o.seasonStartYear,
+      nearingDecision:
+        !!o.profile?.nearingAlertAt &&
+        !!o.profile.decisionAt &&
+        o.profile.decisionAt > now,
+    }));
+  }
+
+  /** Signed Players tab: every player signed through this free agency. */
+  async signed(leagueId: number, now = new Date()) {
+    const clock = await this.ctx.requireDynamic(leagueId, now);
+    const markets = await this.prisma.dfaMarket.findMany({
+      where: { leagueId, seasonStartYear: { lte: clock.seasonStartYear } },
+      orderBy: { seasonStartYear: 'desc' },
+      select: { id: true, seasonStartYear: true },
+    });
+    const profiles = await this.prisma.dfaProfile.findMany({
+      where: {
+        marketId: { in: markets.map((m) => m.id) },
+        status: DfaProfileStatus.signed,
+      },
+      orderBy: { decidedAt: 'desc' },
+      select: {
+        id: true,
+        marketId: true,
+        leaguePlayerId: true,
+        decidedAt: true,
+        chosenOfferId: true,
+        leaguePlayer: {
+          select: {
+            player: {
+              select: { id: true, name: true, position: true, headshot: true },
+            },
+          },
+        },
+      },
+    });
+    const season = new Map(markets.map((m) => [m.id, m.seasonStartYear]));
+    const deals = await Promise.all(
+      profiles.map((p) =>
+        this.dealOf(leagueId, p.leaguePlayerId, p.chosenOfferId),
+      ),
+    );
+    return profiles.map((p, i) => ({
+      profileId: p.id,
+      seasonStartYear: season.get(p.marketId),
+      leaguePlayerId: p.leaguePlayerId,
+      player: p.leaguePlayer.player,
+      decidedAt: p.decidedAt,
+      deal: deals[i],
+    }));
+  }
+
+  /** The contract he signed: the chosen offer's, or his qualifying offer. */
+  private async dealOf(
+    leagueId: number,
+    leaguePlayerId: number,
+    chosenOfferId: number | null,
+  ) {
+    const offer = chosenOfferId
+      ? await this.prisma.dfaOffer.findUnique({
+          where: { id: chosenOfferId },
+          select: {
+            contractId: true,
+            isSignAndTrade: true,
+            funding: true,
+            sntRightsTeamId: true,
+          },
+        })
+      : null;
+    const contract = await this.prisma.contract.findFirst({
+      where: offer?.contractId
+        ? { id: offer.contractId }
+        : { leagueId, leaguePlayerId },
+      orderBy: { id: 'desc' },
+      select: {
+        id: true,
+        contractType: true,
+        signedVia: true,
+        startSeasonStartYear: true,
+        endSeasonStartYear: true,
+        team: { select: { id: true, name: true, abbr: true, logo: true } },
+        years: {
+          orderBy: { seasonStartYear: 'asc' },
+          select: {
+            seasonStartYear: true,
+            salary: true,
+            optionType: true,
+            guaranteeType: true,
+            guaranteedAmount: true,
+          },
+        },
+      },
+    });
+    if (!contract) return null;
+    // A sign-and-trade lands with Team B; the contract follows him.
+    const current = await this.prisma.leaguePlayer.findUnique({
+      where: { id: leaguePlayerId },
+      select: {
+        team: { select: { id: true, name: true, abbr: true, logo: true } },
+      },
+    });
+    const total = contract.years.reduce((s, y) => s + y.salary, 0);
+    return {
+      contractId: contract.id,
+      team: offer?.isSignAndTrade
+        ? (current?.team ?? contract.team)
+        : contract.team,
+      contractType: contract.contractType,
+      signedVia: contract.signedVia,
+      fundingLabel: offer ? FUNDING_LABEL[offer.funding] : 'Qualifying offer',
+      isSignAndTrade: offer?.isSignAndTrade ?? false,
+      years: contract.years,
+      total,
+      length: contract.endSeasonStartYear - contract.startSeasonStartYear + 1,
+    };
+  }
+
+  /** The View button. Owners: every final offer, best to worst; commissioner and Super Admin: everything. */
+  async view(
+    leagueId: number,
+    profileId: number,
+    userId: number,
+    now = new Date(),
+  ) {
+    await this.ctx.requireDynamic(leagueId, now);
+    const profile = await this.prisma.dfaProfile.findFirst({
+      where: { id: profileId, leagueId },
+      include: {
+        leaguePlayer: {
+          select: {
+            player: {
+              select: { id: true, name: true, position: true, birthdate: true },
+            },
+          },
+        },
+      },
+    });
+    if (!profile) throw new AppError(HttpStatus.NOT_FOUND, 'Player not found.');
+    if (profile.status !== DfaProfileStatus.signed) {
+      throw new AppError(
+        HttpStatus.FORBIDDEN,
+        'Offers are shown only after he signs.',
+      );
+    }
+    const user = await this.prisma.user.findUnique({
+      where: { id: userId },
+      select: { role: true },
+    });
+    const full =
+      user?.role === Role.superAdmin ||
+      (await this.offers.isCommissioner(leagueId, userId));
+
+    const offers = await this.prisma.dfaOffer.findMany({
+      where: { profileId },
+      include: {
+        team: { select: { id: true, name: true, abbr: true, logo: true } },
+        revisions: full ? { orderBy: { seq: 'asc' } } : false,
+      },
+    });
+    const deal = await this.dealOf(
+      leagueId,
+      profile.leaguePlayerId,
+      profile.chosenOfferId,
+    );
+    const head = {
+      profileId: profile.id,
+      player: profile.leaguePlayer.player,
+      age: profile.age,
+      rank: profile.rank,
+      deal,
+      // The "why he chose" note.
+      whyHeChose: profile.decisionNote,
+      decidedAt: profile.decidedAt,
+    };
+
+    const NEVER_SHOWN: DfaOfferStatus[] = [DfaOfferStatus.withdrawn];
+    if (!full) {
+      // Each team's final terms (earlier revisions, counters, withdrawn offers
+      // and scores are never shown to owners), best to worst for him.
+      const finals = offers
+        .filter(
+          (o) => !NEVER_SHOWN.includes(o.status) && o.withdrawnBy !== 'team',
+        )
+        .sort((a, b) => b.value - a.value || a.id - b.id)
+        .map((o, i) => ({
+          place: i + 1,
+          team: o.team,
+          chosen: o.id === profile.chosenOfferId,
+          funding: o.funding,
+          fundingLabel: FUNDING_LABEL[o.funding],
+          contractType: o.contractType,
+          salaries: o.salaries,
+          total: o.salaries.reduce((s, x) => s + x, 0),
+          playerOption: o.playerOption,
+          teamOption: o.teamOption,
+          isSignAndTrade: o.isSignAndTrade,
+          isOfferSheet: o.isOfferSheet,
+        }));
+      return { ...head, access: 'owner' as const, offers: finals };
+    }
+
+    // Commissioner and Super Admin: every offer, revision, counter, score and the full reason.
+    const all = offers
+      .sort((a, b) => b.value - a.value || a.id - b.id)
+      .map((o) => ({
+        id: o.id,
+        team: o.team,
+        kind: o.kind,
+        status: o.status,
+        chosen: o.id === profile.chosenOfferId,
+        funding: o.funding,
+        fundingLabel: FUNDING_LABEL[o.funding],
+        contractType: o.contractType,
+        salaries: o.salaries,
+        total: o.salaries.reduce((s, x) => s + x, 0),
+        playerOption: o.playerOption,
+        teamOption: o.teamOption,
+        twoWay: o.twoWay,
+        value: o.value,
+        aav: o.aav,
+        adjustments: o.adjustments,
+        offersUsed: o.offersUsed,
+        burnedBridge: o.burnedBridge,
+        isFinal: o.isFinal,
+        reply: o.reply,
+        counterAsk: o.counterAsk,
+        message: o.message,
+        withdrawnAt: o.withdrawnAt,
+        withdrawnBy: o.withdrawnBy,
+        closedReason: o.closedReason,
+        isOfferSheet: o.isOfferSheet,
+        isSignAndTrade: o.isSignAndTrade,
+        sentAt: o.sentAt,
+        agreedAt: o.agreedAt,
+        signedAt: o.signedAt,
+        revisions: (o.revisions ?? []).map((r) => ({
+          seq: r.seq,
+          event: r.event,
+          status: r.status,
+          salaries: r.salaries,
+          playerOption: r.playerOption,
+          teamOption: r.teamOption,
+          funding: r.funding,
+          value: r.value,
+          adjustments: r.adjustments,
+          counterAsk: r.counterAsk,
+          note: r.note,
+          at: r.createdAt,
+        })),
+      }));
+    const trait = await this.prisma.dfaAgentTrait.findUnique({
+      where: { leaguePlayerId: profile.leaguePlayerId },
+      select: { odds: true },
+    });
+    return {
+      ...head,
+      access: 'full' as const,
+      agent: {
+        motivation: profile.motivation,
+        motivationOdds: trait?.odds ?? null,
+        floorPct: profile.floorPct,
+        floor: profile.floor,
+        ask: profile.ask,
+        baseAsk: profile.baseAsk,
+        patienceDays: profile.patienceDays,
+        rangePosition: profile.rangePosition,
+        rangeLow: profile.rangeLow,
+        rangeHigh: profile.rangeHigh,
+        tieBreak: profile.tieBreak,
+        franchiseIcon: profile.franchiseIcon,
+        yearsWanted: profile.yearsWanted,
+        wantsOption: profile.wantsOption,
+        marketValue: profile.marketValue,
+        marketBasis: profile.marketBasis,
+        agePct: profile.agePct,
+        temperaturePct: profile.temperaturePct,
+        bumpPct: profile.bumpPct,
+        dropsApplied: profile.dropsApplied,
+        isRestricted: profile.isRestricted,
+        homeTeamId: profile.homeTeamId,
+        homeHasBird: profile.homeHasBird,
+        yearsWithTeam: profile.yearsWithTeam,
+        seed: profile.seed,
+      },
+      offers: all,
+    };
+  }
+
+  /** Accepted offers, offer sheets to match and sign-and-trade requests, in one call. */
+  async inbox(
+    leagueId: number,
+    teamId: number,
+    userId: number,
+    now = new Date(),
+  ) {
+    const clock = await this.ctx.requireDynamic(leagueId, now);
+    await this.offers.assertTeamMember(leagueId, teamId, userId);
+    const sheets = await this.prisma.dfaOffer.findMany({
+      where: {
+        leagueId,
+        matchTeamId: teamId,
+        status: DfaOfferStatus.matchWindow,
+      },
+      select: { id: true },
+    });
+    const pending = await this.prisma.dfaOfferGroup.findMany({
+      where: {
+        leagueId,
+        teamId,
+        seasonStartYear: clock.seasonStartYear,
+        pendingOfferId: { not: null },
+      },
+      select: {
+        id: true,
+        pendingOfferId: true,
+        pendingDeadline: true,
+        timeoutDefault: true,
+      },
+    });
+    return {
+      offerSheetIds: sheets.map((s) => s.id),
+      priorityPending: pending,
+      signAndTradeRequests: await this.trades.requestsFor(leagueId, teamId),
+    };
+  }
+}

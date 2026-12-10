@@ -32,13 +32,29 @@ export class PushService {
     if (this.configured !== null) return this.configured;
     const publicKey = process.env.VAPID_PUBLIC_KEY;
     const privateKey = process.env.VAPID_PRIVATE_KEY;
-    const subject = process.env.VAPID_SUBJECT || 'mailto:noreply@localhost';
+    // Web push accepts only an https: or mailto: subject; anything else
+    // (e.g. http://localhost) falls back to a placeholder with one warning.
+    const raw = process.env.VAPID_SUBJECT?.trim();
+    const fallback = 'mailto:noreply@localhost';
+    const subject = raw && /^(https:|mailto:)/i.test(raw) ? raw : fallback;
+    if (raw && subject !== raw) {
+      this.logger.warn(
+        `VAPID_SUBJECT must start with https: or mailto: (got "${raw}"); using ${fallback}.`,
+      );
+    }
     if (!publicKey || !privateKey) {
       this.logger.warn('VAPID keys are not set: web push is off.');
       this.configured = false;
       return false;
     }
-    webpush.setVapidDetails(subject, publicKey, privateKey);
+    try {
+      webpush.setVapidDetails(subject, publicKey, privateKey);
+    } catch (error) {
+      // Bad keys: turn push off once instead of failing every 30 seconds.
+      this.logger.error(`Web push is off: ${(error as Error).message}`);
+      this.configured = false;
+      return false;
+    }
     this.configured = true;
     return true;
   }
@@ -115,12 +131,17 @@ export class PushService {
     payload: { title: string; body: string; url: string | null; tag?: string },
   ) {
     if (!this.configure()) return 0;
-    const subs = await this.prisma.pushSubscription.findMany({ where: { userId } });
+    const subs = await this.prisma.pushSubscription.findMany({
+      where: { userId },
+    });
     let sent = 0;
     for (const sub of subs) {
       try {
         await webpush.sendNotification(
-          { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
+          {
+            endpoint: sub.endpoint,
+            keys: { p256dh: sub.p256dh, auth: sub.auth },
+          },
           JSON.stringify(payload),
           { TTL: 24 * 3600 },
         );
@@ -139,7 +160,9 @@ export class PushService {
             where: { id: sub.id },
             data: { failedAt: new Date() },
           });
-          this.logger.warn(`Push to subscription ${sub.id} failed (${status ?? 'network'}).`);
+          this.logger.warn(
+            `Push to subscription ${sub.id} failed (${status ?? 'network'}).`,
+          );
         }
       }
     }
@@ -169,7 +192,14 @@ export class PushService {
           where: { pushedAt: null },
           orderBy: { id: 'asc' },
           take: BATCH,
-          select: { id: true, userId: true, title: true, detail: true, link: true, type: true },
+          select: {
+            id: true,
+            userId: true,
+            title: true,
+            detail: true,
+            link: true,
+            type: true,
+          },
         });
         if (rows.length === 0) break;
         // Claimed first, so a slow push never sends the same row twice.

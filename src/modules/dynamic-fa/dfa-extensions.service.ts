@@ -111,6 +111,7 @@ export class DfaExtensionsService {
             id: true,
             contractType: true,
             createdAt: true,
+            source: true,
             signedSeasonStartYear: true,
             startSeasonStartYear: true,
             endSeasonStartYear: true,
@@ -195,8 +196,11 @@ export class DfaExtensionsService {
       leagueYear: clock.seasonStartYear,
       endSeasonStartYear: contract.endSeasonStartYear,
       signedSeasonStartYear: contract.signedSeasonStartYear,
+      // Only a contract signed in the app has a real signing date: an
+      // imported, traded or claimed row was created when it was loaded or
+      // moved, so those fall back to the season it was signed in.
       signedAt:
-        contract.signedSeasonStartYear !== null ? contract.createdAt : null,
+        contract.source === ContractSource.signing ? contract.createdAt : null,
       firstSeasonStartYear: contract.startSeasonStartYear,
       rookieDeadline: etMidnight(dates.rookieExtensionDeadline.start),
       newLeagueYearDate: clock.nextLeagueYearAt,

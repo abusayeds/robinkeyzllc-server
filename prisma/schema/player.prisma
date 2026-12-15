@@ -105,6 +105,8 @@ model Player {
   rankings                 PlayerRanking[]
   avoraNightlyScores       PlayerScoreNightly[]
   avoraSeasonScores        PlayerSeasonScore[]
+  honors                   PlayerHonor[]
+  priorHonors              LeaguePriorHonor[]
   leagueContractReferences LeagueContractReference[]
 
   @@index([nameNormalized])

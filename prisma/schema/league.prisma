@@ -47,6 +47,7 @@ model League {
   scheduleWeeks            ScheduleWeek[]
   matchups                 Matchup[]
   leagueContractReferences LeagueContractReference[]
+  priorHonors              LeaguePriorHonor[]
 
   @@index([createdById])
   @@index([visibility, isDeleted])

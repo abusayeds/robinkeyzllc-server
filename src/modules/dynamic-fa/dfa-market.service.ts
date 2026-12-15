@@ -26,6 +26,7 @@ import {
   yearsWanted,
 } from './engine/ask';
 import { AvoraRankingsService } from '../rankings/avora-rankings.service';
+import { HonorsService } from '../rankings/honors.service';
 import { newSeed } from './engine/random';
 import { ageOn, maxSalary } from './engine/salary';
 import { dropOneDay } from '../rankings/rankings.rules';
@@ -85,6 +86,7 @@ export class DfaMarketService {
     private readonly ctx: DfaContextService,
     private readonly rankings: RankingsService,
     private readonly avora: AvoraRankingsService,
+    private readonly honors: HonorsService,
   ) {}
 
   /**
@@ -273,10 +275,15 @@ export class DfaMarketService {
       input.rankSeason ?? input.seasonStartYear,
     );
     const rank = rankSet?.ranks.get(input.f.playerId) ?? null;
-    // Kept for the rules that still name a top-15 player (Rose rule,
-    // supermax, no daily drops, wants a player option). It no longer sets
-    // the ask: the pay curve does (V6, PDF page 9).
+    // Kept for the rules that still name a top-15 player (no daily drops,
+    // wants a player option). It no longer sets the ask (the pay curve
+    // does) nor the supermax and Rose rule (honors do; V6, PDF page 8).
     const isTop15 = rank !== null && rank <= 15;
+    const honorsEligible = await this.honors.isEligible(
+      input.leagueId,
+      input.f.playerId,
+      input.seasonStartYear,
+    );
     const age = ageOf(input.f, input.now);
     const minimum = await this.ctx.minimumSalary(
       cap.salaryCap,
@@ -286,7 +293,7 @@ export class DfaMarketService {
       salaryCap: cap.salaryCap,
       yearsOfService: input.f.yearsOfService,
       previousFinalYearSalary: input.f.previousSalary,
-      isTop15,
+      honorsEligible,
       supermaxEligible: false,
       ownTeam: false,
       signAndTrade: false,
@@ -315,6 +322,7 @@ export class DfaMarketService {
       ask,
       rank,
       isTop15,
+      honorsEligible,
       age,
       minimum,
       max: max.amount,
@@ -402,6 +410,7 @@ export class DfaMarketService {
         age: priced.age,
         yearsOfService: f.yearsOfService,
         isTop15: priced.isTop15,
+        honorsEligible: priced.honorsEligible,
         minimumTrack: priced.ask.minimumTrack,
         isRestricted: restricted,
         homeTeamId: home,
@@ -521,7 +530,7 @@ export class DfaMarketService {
         salaryCap: cap.salaryCap,
         yearsOfService: f.yearsOfService,
         previousFinalYearSalary: f.previousSalary,
-        isTop15: p.isTop15,
+        honorsEligible: p.honorsEligible,
         supermaxEligible: false,
         ownTeam: false,
         signAndTrade: false,
@@ -579,6 +588,56 @@ export class DfaMarketService {
       changed += 1;
     }
     return changed;
+  }
+
+  /**
+   * V6 Phase 3: keeps each on-market profile's honors eligibility in step
+   * (a season lock, the launch backfill or a commissioner's prior honor can
+   * change it). It only decides the supermax, so nothing else moves.
+   * Returns how many profiles changed.
+   */
+  async syncHonors(marketId: number) {
+    const market = await this.prisma.dfaMarket.findUniqueOrThrow({
+      where: { id: marketId },
+      select: { leagueId: true, seasonStartYear: true },
+    });
+    const profiles = await this.prisma.dfaProfile.findMany({
+      where: { marketId, status: DfaProfileStatus.onMarket },
+      select: {
+        id: true,
+        honorsEligible: true,
+        leaguePlayer: { select: { playerId: true } },
+      },
+    });
+    if (!profiles.length) return 0;
+    const eligible = await this.honors.eligibleSet(
+      market.leagueId,
+      market.seasonStartYear,
+      profiles.map((p) => p.leaguePlayer.playerId),
+    );
+    const flip = (to: boolean) =>
+      profiles
+        .filter(
+          (p) =>
+            eligible.has(p.leaguePlayer.playerId) === to &&
+            p.honorsEligible !== to,
+        )
+        .map((p) => p.id);
+    const on = flip(true);
+    const off = flip(false);
+    if (on.length) {
+      await this.prisma.dfaProfile.updateMany({
+        where: { id: { in: on } },
+        data: { honorsEligible: true },
+      });
+    }
+    if (off.length) {
+      await this.prisma.dfaProfile.updateMany({
+        where: { id: { in: off } },
+        data: { honorsEligible: false },
+      });
+    }
+    return on.length + off.length;
   }
 
   /**
@@ -646,6 +705,7 @@ export class DfaMarketService {
           rank: priced.rank,
           rankSourceRef: priced.rankSourceRef,
           isTop15: priced.isTop15,
+          honorsEligible: priced.honorsEligible,
           minSalary: min,
           maxSalary: max,
           marketValue: priced.ask.market.amount,

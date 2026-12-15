@@ -34,6 +34,12 @@ export type PlayerScore = {
   score: number;
   /** 1 = best. */
   rank: number;
+  /**
+   * The uncapped figure each category is measured on: per-game averages,
+   * and FG%/FT% impact against the final pool. Used for the All-Category
+   * leaders, which the +/- cap would otherwise tie.
+   */
+  raw: Record<Category, number>;
 };
 
 type PoolStats = {
@@ -115,7 +121,7 @@ function scoreAgainst(
     z[category] = value;
     score += weights[category] * value;
   }
-  return { z, score };
+  return { z, score, raw };
 }
 
 function ranked(
@@ -172,5 +178,6 @@ export function scoreSeason(
     z: row.z,
     score: row.score,
     rank: index + 1,
+    raw: row.raw,
   }));
 }

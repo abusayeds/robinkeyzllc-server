@@ -29,14 +29,14 @@ model RankingSettings {
   id Int @id @default(1)
 
   // Players in the comparison pool, and how many passes to settle it.
-  poolSize   Int @default(300)
-  poolPasses Int @default(3)
+  poolSize          Int   @default(300)
+  poolPasses        Int   @default(3)
   // Each category score is limited to +/- this.
-  categoryCap Float @default(3)
+  categoryCap       Float @default(3)
   // Games played for a current-season Contract Rank.
-  gameCutoff        Int @default(15)
+  gameCutoff        Int   @default(15)
   // With no prior season, Live Rank counts from this many games.
-  noPriorGameCutoff Int @default(10)
+  noPriorGameCutoff Int   @default(10)
 
   // Pay curve anchors: [{ perTeam, pct }], highest share first. See
   // rankings/engine/pay-curve.ts for the starting values.
@@ -59,9 +59,9 @@ model CategoryWeights {
   season Int @id
 
   // { pts, reb, ast, stl, blk, fg3m, to, fgPct, ftPct }
-  weights Json
+  weights    Json
   // "starting" or "computed" (from the season before's game logs).
-  source  String @default("starting")
+  source     String @default("starting")
   // The season whose game logs produced them, when computed.
   fromSeason Int?
 
@@ -86,16 +86,16 @@ model PlayerScoreNightly {
 
   // Category scores (z), capped, before weighting. Null with the total and
   // Live Rank when he has not played this season.
-  zPts   Float?
-  zReb   Float?
-  zAst   Float?
-  zStl   Float?
-  zBlk   Float?
-  zFg3m  Float?
-  zTo    Float?
-  zFgPct Float?
-  zFtPct Float?
-  score  Float?
+  zPts     Float?
+  zReb     Float?
+  zAst     Float?
+  zStl     Float?
+  zBlk     Float?
+  zFg3m    Float?
+  zTo      Float?
+  zFgPct   Float?
+  zFtPct   Float?
+  score    Float?
   liveRank Int?
 
   contractRank   Int?
@@ -152,4 +152,65 @@ model PlayerSeasonScore {
 
   @@unique([season, bdlPlayerId])
   @@index([playerId, season])
+}
+
+// V6 Phase 3: honors (PDF page 8).
+enum HonorType {
+  // Most Valuable Fantasy Player: locked rank #1.
+  mvfp
+  // All-Fantasy teams: locked ranks 1-5, 6-10 and 11-15.
+  allFantasy1
+  allFantasy2
+  allFantasy3
+  // The leader in one of 8 categories. Display only.
+  allCategory
+}
+
+// Honors Avora awards at each season lock (and the launch backfill), among
+// players with 15+ games that season. Global, like the scores.
+model PlayerHonor {
+  id Int @id @default(autoincrement())
+
+  season      Int
+  bdlPlayerId Int
+  playerId    Int?
+
+  honor    HonorType
+  // The category for an All-Category honor ("pts", "fg3m", ...); empty
+  // for the others.
+  category String    @default("")
+  // His locked rank, for MVFP and the All-Fantasy teams.
+  rank     Int?
+  // The leading figure, for an All-Category honor.
+  value    Float?
+
+  createdAt DateTime @default(now())
+
+  player Player? @relation(fields: [playerId], references: [id], onDelete: SetNull)
+
+  @@unique([season, bdlPlayerId, honor, category])
+  @@index([playerId])
+}
+
+// Honors a commissioner entered for seasons before the league joined Avora.
+// For that league, a season with any entry here replaces Avora's own honors
+// for that season, eligibility included.
+model LeaguePriorHonor {
+  id Int @id @default(autoincrement())
+
+  leagueId Int
+  playerId Int
+  season   Int
+  honor    HonorType
+  category String    @default("")
+
+  createdById Int?
+  createdAt   DateTime @default(now())
+
+  league    League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  player    Player @relation(fields: [playerId], references: [id], onDelete: Cascade)
+  createdBy User?  @relation("leaguePriorHonorsCreated", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@unique([leagueId, playerId, season, honor, category])
+  @@index([leagueId, season])
 }

@@ -171,7 +171,7 @@ describe('§19 limits', () => {
       salaryCap: 164_961_000,
       yearsOfService: 3,
       previousFinalYearSalary: null,
-      isTop15: false,
+      honorsEligible: false,
       supermaxEligible: false,
       ownTeam: false,
       signAndTrade: false,
@@ -186,7 +186,7 @@ describe('§19 limits', () => {
     const supermax = {
       ...base,
       yearsOfService: 8,
-      isTop15: true,
+      honorsEligible: true,
       supermaxEligible: true,
       ownTeam: true,
     };
@@ -194,7 +194,7 @@ describe('§19 limits', () => {
     expect(maxSalary({ ...supermax, signAndTrade: true }).rule).toBe('30% max');
     expect(maxSalary({ ...supermax, ownTeam: false }).rule).toBe('30% max');
     expect(
-      maxSalary({ ...base, isTop15: true, rookieExtension: true }).rule,
+      maxSalary({ ...base, honorsEligible: true, rookieExtension: true }).rule,
     ).toBe('30% max (Rose rule)');
   });
 

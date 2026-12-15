@@ -165,6 +165,7 @@ export class DfaJobsService {
       // is applied at once by the salary module).
       if (now.getUTCMinutes() % 5 === 0) {
         await this.market.syncFacts(market.id, now);
+        await this.market.syncHonors(market.id);
       }
       // V6 Phase 2: a market locked before presets existed locks its preset
       // now, so a later league setting change waits for next season.

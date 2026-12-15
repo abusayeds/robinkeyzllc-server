@@ -1,3 +1,4 @@
+import { honorLabel, honorsEligible, seasonHonors } from './honors';
 import { SeasonLine, STARTING_WEIGHTS } from './categories';
 import { scoreSeason } from './score';
 import { contractRankFor, lockedValues } from './contract';
@@ -280,5 +281,87 @@ describe('V6 rankings: yearly weights', () => {
 
   it('too little data keeps the weights it has', () => {
     expect(gScoreWeights(new Map())).toBeNull();
+  });
+});
+
+describe('V6 Phase 3 honors', () => {
+  const raw = (over: Partial<Record<string, number>> = {}) => ({
+    pts: 10,
+    reb: 5,
+    ast: 3,
+    stl: 1,
+    blk: 0.5,
+    fg3m: 1,
+    to: 2,
+    fgPct: 0,
+    ftPct: 0,
+    ...over,
+  });
+  // 20 players ranked 1-20; rank 2 has only 12 games.
+  const candidates = Array.from({ length: 20 }, (_, i) => ({
+    bdlPlayerId: 100 + i,
+    gp: i === 1 ? 12 : 40,
+    rank: i + 1,
+    raw: raw(),
+  }));
+
+  it('MVFP and All-Fantasy teams go to the top 15 with 15+ games', () => {
+    const honors = seasonHonors(candidates, 15);
+    const of = (h: string) =>
+      honors.filter((x) => x.honor === h).map((x) => x.bdlPlayerId);
+    expect(of('mvfp')).toEqual([100]);
+    // The 12-game player (101) is skipped, so ranks 1, 3-6 make the 1st team.
+    expect(of('allFantasy1')).toEqual([100, 102, 103, 104, 105]);
+    expect(of('allFantasy2')).toEqual([106, 107, 108, 109, 110]);
+    expect(of('allFantasy3')).toEqual([111, 112, 113, 114, 115]);
+  });
+
+  it('All-Category leaders use raw figures, ties share, no turnovers', () => {
+    const list = candidates.map((c) => ({ ...c, raw: raw() }));
+    list[5].raw.pts = 33.1;
+    list[9].raw.blk = 3.2;
+    list[12].raw.blk = 3.2;
+    list[1].raw.ast = 12; // 12 games: does not qualify
+    list[3].raw.ast = 9.5;
+    const honors = seasonHonors(list, 15).filter(
+      (h) => h.honor === 'allCategory',
+    );
+    const leader = (c: string) =>
+      honors.filter((h) => h.category === c).map((h) => h.bdlPlayerId);
+    expect(leader('pts')).toEqual([105]);
+    expect(leader('blk')).toEqual([109, 112]);
+    expect(leader('ast')).toEqual([103]);
+    expect(honors.some((h) => h.category === 'to')).toBe(false);
+    expect(new Set(honors.map((h) => h.category)).size).toBe(8);
+  });
+
+  it('eligibility: All-Fantasy last season, 2 of 3, or MVFP in 3', () => {
+    const S = 2026;
+    expect(honorsEligible([{ season: 2025, honor: 'allFantasy3' }], S)).toBe(
+      true,
+    );
+    expect(honorsEligible([{ season: 2024, honor: 'allFantasy1' }], S)).toBe(
+      false,
+    );
+    expect(
+      honorsEligible(
+        [
+          { season: 2024, honor: 'allFantasy2' },
+          { season: 2023, honor: 'allFantasy3' },
+        ],
+        S,
+      ),
+    ).toBe(true);
+    expect(honorsEligible([{ season: 2023, honor: 'mvfp' }], S)).toBe(true);
+    expect(honorsEligible([{ season: 2022, honor: 'mvfp' }], S)).toBe(false);
+    expect(honorsEligible([{ season: 2025, honor: 'allCategory' }], S)).toBe(
+      false,
+    );
+  });
+
+  it('labels', () => {
+    expect(honorLabel('mvfp')).toBe('MVFP');
+    expect(honorLabel('allFantasy2')).toBe('All-Fantasy 2nd Team');
+    expect(honorLabel('allCategory', 'fg3m')).toBe('All-Category (3PM)');
   });
 });

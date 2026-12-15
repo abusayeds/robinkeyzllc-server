@@ -196,13 +196,18 @@ export type MaxInput = {
   yearsOfService: number;
   /** His previous contract's final-year salary, if any. */
   previousFinalYearSalary: number | null;
-  isTop15: boolean;
+  /**
+   * V6 Phase 3: honors make him eligible for the supermax and the 30%
+   * rookie max (All-Fantasy last season or in 2 of the last 3, or MVFP in
+   * any of the last 3). Replaced the top-15 rank rule.
+   */
+  honorsEligible: boolean;
   /** NBA eligibility: still with his original team, or acquired on his rookie deal. */
   supermaxEligible: boolean;
   /** Supermax is own team only, and never in a sign-and-trade. */
   ownTeam: boolean;
   signAndTrade: boolean;
-  /** Rose rule: a top-15 player finishing his Rookie Scale deal, extending. */
+  /** Rose rule: an honored player finishing his Rookie Scale deal, extending. */
   rookieExtension: boolean;
 };
 
@@ -226,11 +231,11 @@ export function maxSalary(input: MaxInput): MaxResult {
   let rule = `${pct}% max`;
 
   if (input.rookieExtension) {
-    // Rookie extensions: 25%, or 30% for a top-15 player (Rose rule).
-    pct = input.isTop15 ? 30 : 25;
-    rule = input.isTop15 ? '30% max (Rose rule)' : '25% max';
+    // Rookie extensions: 25%, or 30% with honors (Rose rule).
+    pct = input.honorsEligible ? 30 : 25;
+    rule = input.honorsEligible ? '30% max (Rose rule)' : '25% max';
   } else if (
-    input.isTop15 &&
+    input.honorsEligible &&
     input.supermaxEligible &&
     input.ownTeam &&
     !input.signAndTrade &&

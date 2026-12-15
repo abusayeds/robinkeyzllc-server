@@ -471,7 +471,7 @@ export class DfaOffersService {
       salaryCap: s.position.cap.salaryCap,
       yearsOfService: s.facts.yearsOfService,
       previousFinalYearSalary: s.facts.previousSalary,
-      isTop15: s.profile.isTop15,
+      honorsEligible: s.profile.honorsEligible,
       supermaxEligible: s.facts.supermaxEligible,
       ownTeam: s.isHome,
       signAndTrade,
@@ -565,10 +565,10 @@ export class DfaOffersService {
     }
     if (
       input.contractType === ContractType.supermax &&
-      !(s.isHome && s.profile.isTop15 && s.facts.supermaxEligible)
+      !(s.isHome && s.profile.honorsEligible && s.facts.supermaxEligible)
     ) {
       problems.push(
-        'Only his own team can offer a supermax, and only to an eligible top-15 player.',
+        'Only his own team can offer a supermax, and only to a player with the honors for it (All-Fantasy or MVFP).',
       );
     }
     if (twoWay) {

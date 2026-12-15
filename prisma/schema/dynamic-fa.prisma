@@ -85,6 +85,8 @@ model DfaProfile {
   age            Int
   yearsOfService Int
   isTop15        Boolean
+  // V6 Phase 3: supermax and 30% rookie max eligibility from honors.
+  honorsEligible Boolean @default(false)
   minimumTrack   Boolean
   // Restricted: his team issued a qualifying offer and can match.
   isRestricted   Boolean @default(false)

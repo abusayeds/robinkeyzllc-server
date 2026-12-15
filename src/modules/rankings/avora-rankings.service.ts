@@ -17,6 +17,7 @@ import {
   STARTING_WEIGHTS,
 } from './engine/categories';
 import { PlayerScore, scoreSeason } from './engine/score';
+import { seasonHonors } from './engine/honors';
 import {
   contractRankFor,
   CutoffOptions,
@@ -345,6 +346,12 @@ export class AvoraRankingsService {
     if (season === null) return { skipped: 'No NBA games synced yet.' };
 
     await this.ensureBackfill(season);
+    try {
+      await this.ensureHonors();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      this.logger.warn(`Honors catch-up failed: ${message}`);
+    }
 
     // A season left unlocked when the next one began.
     const previous = season - 1;
@@ -483,12 +490,17 @@ export class AvoraRankingsService {
         },
       );
 
+      // V6 Phase 3: the season's honors, from the same scores.
+      const honors = this.honorRows(season, scores, settings, playerIds);
+
       await this.prisma.$transaction([
         this.prisma.playerSeasonScore.deleteMany({ where: { season } }),
         this.prisma.playerSeasonScore.createMany({ data: rows }),
+        this.prisma.playerHonor.deleteMany({ where: { season } }),
+        this.prisma.playerHonor.createMany({ data: honors }),
       ]);
       tally.created = rows.length;
-      return { season, origin, saved: rows.length };
+      return { season, origin, saved: rows.length, honors: honors.length };
     });
 
     if (origin === 'lock') {
@@ -500,6 +512,66 @@ export class AvoraRankingsService {
       }
     }
     return result;
+  }
+
+  /** MVFP, All-Fantasy and All-Category rows for one season (PDF page 8). */
+  private honorRows(
+    season: number,
+    scores: PlayerScore[],
+    settings: RankingSettingsView,
+    playerIds: Map<number, number>,
+  ): Prisma.PlayerHonorCreateManyInput[] {
+    return seasonHonors(
+      scores.map((s) => ({
+        bdlPlayerId: s.bdlPlayerId,
+        gp: s.gp,
+        rank: s.rank,
+        raw: s.raw,
+      })),
+      settings.gameCutoff,
+    ).map((h) => ({
+      season,
+      bdlPlayerId: h.bdlPlayerId,
+      playerId: playerIds.get(h.bdlPlayerId) ?? null,
+      honor: h.honor,
+      category: h.category,
+      rank: h.rank,
+      value: h.value,
+    }));
+  }
+
+  /**
+   * Honors for every locked season that has none: the seasons locked or
+   * backfilled before honors existed. Scores the season again from the
+   * feed with its own weights; the locked rows are left as they are.
+   */
+  async ensureHonors() {
+    const [locked, honored] = await Promise.all([
+      this.prisma.playerSeasonScore.findMany({
+        distinct: ['season'],
+        select: { season: true },
+      }),
+      this.prisma.playerHonor.findMany({
+        distinct: ['season'],
+        select: { season: true },
+      }),
+    ]);
+    const have = new Set(honored.map((h) => h.season));
+    const done: { season: number; honors: number }[] = [];
+    for (const { season } of locked) {
+      if (have.has(season)) continue;
+      const { settings, scores } = await this.score(season);
+      const playerIds = await this.playerIdsByBdl(
+        scores.map((s) => s.bdlPlayerId),
+      );
+      const honors = this.honorRows(season, scores, settings, playerIds);
+      await this.prisma.$transaction([
+        this.prisma.playerHonor.deleteMany({ where: { season } }),
+        this.prisma.playerHonor.createMany({ data: honors }),
+      ]);
+      done.push({ season, honors: honors.length });
+    }
+    return done;
   }
 
   /** One-time launch backfill: the two seasons before the current one. */

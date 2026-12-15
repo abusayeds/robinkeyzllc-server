@@ -219,7 +219,7 @@ export class DfaExtensionsService {
       salaryCap: cap.salaryCap,
       yearsOfService: facts.yearsOfService,
       previousFinalYearSalary: finalYearSalary,
-      isTop15: priced.isTop15,
+      honorsEligible: priced.honorsEligible,
       supermaxEligible: lp.supermaxEligible,
       ownTeam: true,
       signAndTrade: false,

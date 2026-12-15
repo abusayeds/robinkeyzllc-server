@@ -105,14 +105,14 @@ const OFFERABLE: ContractType[] = [
 ];
 
 export const FUNDING_LABEL: Record<DfaFunding, string> = {
-  capSpace: 'Cap space',
+  capSpace: 'Cap room',
   birdRights: 'Bird rights',
   nonBird: 'Non-Bird rights',
   nonTaxpayerMle: 'Non-taxpayer mid-level',
   taxpayerMle: 'Taxpayer mid-level',
   roomMle: 'Room mid-level',
   biAnnual: 'Bi-annual exception',
-  minimum: 'Minimum contract',
+  minimum: 'Veteran minimum',
   signAndTrade: 'Sign-and-trade',
   disabledPlayerException: 'Disabled Player Exception',
 };
@@ -434,6 +434,34 @@ export class DfaOffersService {
       room,
     );
 
+    for (const f of [
+      'nonTaxpayerMle',
+      'taxpayerMle',
+      'roomMle',
+      'biAnnual',
+    ] as const) {
+      const amount = s.position.exceptions[f];
+      if (amount === null) {
+        push(DfaFunding[f], false, this.exceptionBlocked(s, f), null);
+        continue;
+      }
+      const cap = fundingYear1Cap(
+        f,
+        fp,
+        holds.filter((h) => h.leaguePlayerId !== s.profile.leaguePlayerId),
+        groupId,
+      );
+      push(
+        DfaFunding[f],
+        (cap ?? 0) > 0,
+        (cap ?? 0) > 0 ? null : 'Nothing left of this exception.',
+        cap,
+      );
+    }
+
+    push(DfaFunding.minimum, true, null, s.profile.minSalary);
+
+    // V6 (page 20): Bird rights come last, as in the mockup.
     if (s.isHome && s.facts.status === LeaguePlayerStatus.rightsHeld) {
       if (bird === 'full' || bird === 'early') {
         const cap =
@@ -470,33 +498,6 @@ export class DfaOffersService {
         null,
       );
     }
-
-    for (const f of [
-      'nonTaxpayerMle',
-      'taxpayerMle',
-      'roomMle',
-      'biAnnual',
-    ] as const) {
-      const amount = s.position.exceptions[f];
-      if (amount === null) {
-        push(DfaFunding[f], false, this.exceptionBlocked(s, f), null);
-        continue;
-      }
-      const cap = fundingYear1Cap(
-        f,
-        fp,
-        holds.filter((h) => h.leaguePlayerId !== s.profile.leaguePlayerId),
-        groupId,
-      );
-      push(
-        DfaFunding[f],
-        (cap ?? 0) > 0,
-        (cap ?? 0) > 0 ? null : 'Nothing left of this exception.',
-        cap,
-      );
-    }
-
-    push(DfaFunding.minimum, true, null, s.profile.minSalary);
 
     const dpe = await this.dpe.available(
       s.clock.leagueId,

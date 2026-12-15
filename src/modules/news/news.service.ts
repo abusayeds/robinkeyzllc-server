@@ -1,10 +1,5 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import {
-  LeaguePlayerStatus,
-  NewsItemTier,
-  NewsItemType,
-  NotificationType,
-} from '@prisma/client';
+import { NewsItemTier, NewsItemType, NotificationType } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { excerptOf, type NewsPayload } from './news.breaking';
@@ -16,8 +11,7 @@ import { excerptOf, type NewsPayload } from './news.breaking';
  * What it does have is four streams of things that have actually happened, and
  * every category the screen names maps onto one of them:
  *
- * - Trade, Signing, Waiver, Draft → the transactions feed
- * - Injury                        → the nightly balldontlie injury pull
+ * - Trade, Signing, Leak, Waiver, Draft → the transactions feed
  * - Commissioner                  → announcements sent to the league
  * - League Update                 → dates on the league calendar
  *
@@ -28,8 +22,8 @@ import { excerptOf, type NewsPayload } from './news.breaking';
 export type NewsCategory =
   | 'Trade'
   | 'Signing'
+  | 'Leak'
   | 'Waiver'
-  | 'Injury'
   | 'Commissioner'
   | 'Draft'
   | 'League Update';
@@ -44,7 +38,7 @@ export type NewsArticle = {
   tags: string[];
   teams: string[];
   players: string[];
-  /** Worth a coloured bar: an injury, or a date that is running now. */
+  /** Worth a coloured bar: a date that is running now. */
   alert: boolean;
   /**
    * Set on a transaction post, which carries the Breaking News label and a
@@ -71,15 +65,24 @@ const CATEGORY_OF: Record<NewsItemType, NewsCategory> = {
   draftPick: 'Draft',
   // V5 — a Repeat Taxpayer pill changed after the import deadline.
   taxHistory: 'Commissioner',
-  // Dynamic Free Agency: insider leaks and market updates.
-  leak: 'Signing',
-  market: 'Signing',
+  // Dynamic Free Agency: insider leaks, and market updates.
+  leak: 'Leak',
+  market: 'League Update',
 };
 
-const LIMIT = 40;
+export const NEWS_CATEGORIES: NewsCategory[] = [
+  'Trade',
+  'Signing',
+  'Leak',
+  'Waiver',
+  'Commissioner',
+  'Draft',
+  'League Update',
+];
 
-/** Injury statuses that are worth shouting about. */
-const SERIOUS = ['out', 'out for season'];
+/** V6 (App fixes, News item 1): the feed loads in pages with "Load more". */
+const PAGE = 40;
+const MAX = 1000;
 
 @Injectable()
 export class NewsService {
@@ -162,7 +165,26 @@ export class NewsService {
     return this.item(leagueId, itemId);
   }
 
-  async feed(leagueId: number, userId: number) {
+  /**
+   * V6 (App fixes, News): every post is kept, newest first, loaded `limit`
+   * at a time; an optional category filters on the server so "Load more"
+   * pages through that category alone. Injury reports are no longer in the
+   * feed (item 2).
+   */
+  async feed(
+    leagueId: number,
+    userId: number,
+    options: { limit?: number; category?: NewsCategory } = {},
+  ) {
+    const LIMIT = Math.min(Math.max(options.limit ?? PAGE, 1), MAX);
+    const category = options.category;
+    const postTypes = category
+      ? (Object.keys(CATEGORY_OF) as NewsItemType[]).filter(
+          (t) => CATEGORY_OF[t] === category,
+        )
+      : null;
+    const wantNotices = !category || category === 'Commissioner';
+    const wantDates = !category || category === 'League Update';
     const league = await this.prisma.league.findFirst({
       where: { id: leagueId, isDeleted: false },
       select: { id: true, name: true, season: true },
@@ -176,77 +198,52 @@ export class NewsService {
       select: { teamId: true },
     });
 
-    const [posts, injuries, announcements, dates] = await Promise.all([
+    const [posts, announcements, dates] = await Promise.all([
       // Transactions now write their own post when they happen, with the cap
       // figures as they were at the time. The transactions feed is no longer
       // read for them: it describes a move in one line and cannot say which
       // team got whom.
-      this.prisma.leagueNewsItem.findMany({
-        where: { leagueId },
-        orderBy: { createdAt: 'desc' },
-        take: LIMIT,
-      }),
-      // Only players this league rosters. An injury to somebody nobody owns is
-      // not this league's news.
-      this.prisma.playerInjury.findMany({
-        orderBy: { updatedAt: 'desc' },
-        take: LIMIT,
-        where: {
-          player: {
-            leaguePlayers: {
-              some: {
-                leagueId,
-                teamId: { not: null },
-                status: LeaguePlayerStatus.rostered,
-              },
+      postTypes && postTypes.length === 0
+        ? Promise.resolve([])
+        : this.prisma.leagueNewsItem.findMany({
+            where: {
+              leagueId,
+              ...(postTypes ? { type: { in: postTypes } } : {}),
             },
-          },
-        },
-        select: {
-          id: true,
-          status: true,
-          description: true,
-          returnDate: true,
-          updatedAt: true,
-          player: {
+            orderBy: { createdAt: 'desc' },
+            take: LIMIT + 1,
+          }),
+      !wantNotices
+        ? Promise.resolve([])
+        : this.prisma.notification.findMany({
+            // An announcement is sent to every member, so each has their own
+            // row. The viewer's copy is the one to show — reading all of them
+            // would print the same notice once per member.
+            where: { leagueId, userId, type: NotificationType.announcement },
+            orderBy: { createdAt: 'desc' },
+            take: LIMIT + 1,
             select: {
-              name: true,
-              leaguePlayers: {
-                where: { leagueId },
-                select: { team: { select: { name: true } } },
-                take: 1,
-              },
+              id: true,
+              title: true,
+              detail: true,
+              createdAt: true,
             },
-          },
-        },
-      }),
-      this.prisma.notification.findMany({
-        // An announcement is sent to every member, so each has their own
-        // row. The viewer's copy is the one to show — reading all of them
-        // would print the same notice once per member.
-        where: { leagueId, userId, type: NotificationType.announcement },
-        orderBy: { createdAt: 'desc' },
-        take: LIMIT,
-        select: {
-          id: true,
-          title: true,
-          detail: true,
-          createdAt: true,
-        },
-      }),
-      this.prisma.leagueCalendarEvent.findMany({
-        where: { leagueId, season: league.season },
-        orderBy: { startDate: 'desc' },
-        take: LIMIT,
-        select: {
-          id: true,
-          title: true,
-          description: true,
-          phase: true,
-          startDate: true,
-          endDate: true,
-        },
-      }),
+          }),
+      !wantDates
+        ? Promise.resolve([])
+        : this.prisma.leagueCalendarEvent.findMany({
+            where: { leagueId, season: league.season },
+            orderBy: { startDate: 'desc' },
+            take: LIMIT + 1,
+            select: {
+              id: true,
+              title: true,
+              description: true,
+              phase: true,
+              startDate: true,
+              endDate: true,
+            },
+          }),
     ]);
 
     const items: NewsArticle[] = [];
@@ -274,27 +271,6 @@ export class NewsService {
           tier: post.tier,
           payload,
         },
-      });
-    }
-
-    for (const injury of injuries) {
-      const team = injury.player.leaguePlayers[0]?.team?.name ?? null;
-      const returning = injury.returnDate
-        ? ` Expected back ${injury.returnDate.toISOString().slice(0, 10)}.`
-        : '';
-
-      items.push({
-        id: `injury-${injury.id}`,
-        category: 'Injury',
-        headline: `${injury.player.name} — ${injury.status}`,
-        excerpt: injury.description ?? injury.status,
-        body: `${injury.description ?? injury.status}${returning}`,
-        timestamp: injury.updatedAt.toISOString(),
-        tags: ['Injury', injury.status],
-        teams: team ? [team] : [],
-        players: [injury.player.name],
-        alert: SERIOUS.includes(injury.status.toLowerCase()),
-        breaking: null,
       });
     }
 
@@ -337,17 +313,17 @@ export class NewsService {
       });
     }
 
-    const articles = items
-      .sort(
-        (a, b) =>
-          new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
-      )
-      .slice(0, LIMIT);
+    const sorted = items.sort(
+      (a, b) =>
+        new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime(),
+    );
+    const articles = sorted.slice(0, LIMIT);
 
     return {
       league: { id: league.id, name: league.name, season: league.season },
       myTeamId: membership?.teamId ?? null,
       articles,
+      hasMore: sorted.length > LIMIT,
       // What the sidebar shows beside the feed.
       counts: articles.reduce<Record<string, number>>((counts, article) => {
         counts[article.category] = (counts[article.category] ?? 0) + 1;

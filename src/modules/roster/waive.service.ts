@@ -220,11 +220,12 @@ export class WaiveService {
           salary: owedTotal > 0 ? owedTotal : null,
           throughSeasonStartYear: null,
         },
+        // V6 (App fixes, News item 4): the event and its contract terms
+        // only; no waiver rules or what a claim would clear.
         summary:
-          (owedTotal > 0
-            ? `${stretch ? 'Stretched over' : 'Dead money across'} ${owedSeasons} ${owedSeasons === 1 ? 'season' : 'seasons'}.`
-            : 'Nothing was guaranteed, so no dead money is carried.') +
-          ` On waivers for ${periodHours} hours; a claim by another team takes on his contract${owedTotal > 0 ? ' and clears the dead cap' : ''}.`,
+          owedTotal > 0
+            ? `${stretch ? 'Stretched over' : 'Owed across'} ${owedSeasons} ${owedSeasons === 1 ? 'season' : 'seasons'}.`
+            : 'No guaranteed money remained.',
       });
     });
 

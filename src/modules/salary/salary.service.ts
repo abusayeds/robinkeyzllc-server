@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import {
   ContractOptionType,
   ContractType,
+  DfaProfileStatus,
   GuaranteeType,
   LeaguePlayerStatus,
   Prisma,
@@ -13,6 +14,11 @@ import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
 import { DpeService } from '../dpe/dpe.service';
 import { CapHoldService } from '../cap/cap-hold.service';
+import { DfaMarketService } from '../dynamic-fa/dfa-market.service';
+import {
+  currentNbaSeason,
+  recalculateYearsOfService,
+} from '../nba/years-of-service';
 import { tierFor, toolsFor, TIER, TIER_LABEL } from '../cap/cap.tiers';
 import type { EffectiveCap } from '../cap/cap.service';
 import { repeaterRestrictions, taxWindow } from '../cap/tax-history.rules';
@@ -153,6 +159,7 @@ const CONTRACT_SELECT = {
           // it beside bird years and both are edited from there.
           yearsOfService: true,
           yearsOfServiceEstimated: true,
+          yearsOfServiceOverride: true,
         },
       },
     },
@@ -182,6 +189,7 @@ export class SalaryService {
     private readonly taxHistory: TaxHistoryService,
     private readonly capHolds: CapHoldService,
     private readonly dpe: DpeService,
+    private readonly dfaMarket: DfaMarketService,
   ) {}
 
   /**
@@ -302,12 +310,15 @@ export class SalaryService {
     input: {
       birdYears?: number;
       yearsOfService?: number;
+      yearsOfServiceAuto?: boolean;
       birdRightsTeamId?: number | null;
     },
   ) {
+    const toAuto = input.yearsOfServiceAuto === true;
     if (
       input.birdYears === undefined &&
       input.yearsOfService === undefined &&
+      !toAuto &&
       input.birdRightsTeamId === undefined
     ) {
       throw new AppError(
@@ -358,30 +369,78 @@ export class SalaryService {
           data: { birdRightsTeamId: input.birdRightsTeamId },
         });
       }
-      if (input.yearsOfService !== undefined) {
+      if (toAuto) {
+        // V6 — back to the figure worked out from his draft year.
+        await tx.player.update({
+          where: { id: row.playerId },
+          data: { yearsOfServiceOverride: false },
+        });
+        const season = await currentNbaSeason(tx);
+        if (season !== null) {
+          await recalculateYearsOfService(tx, season, [row.playerId]);
+        }
+      } else if (input.yearsOfService !== undefined) {
+        // V6 — a commissioner's figure is an override: the nightly
+        // calculation from the draft year leaves it alone.
         await tx.player.update({
           where: { id: row.playerId },
           data: {
             yearsOfService: input.yearsOfService,
             yearsOfServiceEstimated: false,
+            yearsOfServiceOverride: true,
           },
         });
       }
     });
 
+    const serviceChanged = toAuto || input.yearsOfService !== undefined;
+
     // V6 — Bird years and years of service both change a cap hold, so this
     // season's calculated holds are worked out again.
-    if (input.birdYears !== undefined || input.yearsOfService !== undefined) {
+    if (input.birdYears !== undefined || serviceChanged) {
       await this.capHolds.recalculate(leagueId);
     }
+
+    // V6 — a free agent already on a Dynamic FA market copied his years of
+    // service when he entered it; bring every league's copy up to date now,
+    // so his minimum and maximum change the moment the edit is saved.
+    if (serviceChanged) {
+      await this.syncFreeAgencyProfiles(row.playerId);
+    }
+
+    const saved = await this.prisma.player.findUniqueOrThrow({
+      where: { id: row.playerId },
+      select: {
+        yearsOfService: true,
+        yearsOfServiceEstimated: true,
+        yearsOfServiceOverride: true,
+      },
+    });
 
     return {
       leaguePlayerId: row.id,
       playerName: row.player.name,
       birdYears: input.birdYears ?? null,
-      yearsOfService: input.yearsOfService ?? null,
+      yearsOfService: saved.yearsOfService,
+      yearsOfServiceEstimated: saved.yearsOfServiceEstimated,
+      yearsOfServiceOverride: saved.yearsOfServiceOverride,
       birdRightsTeamId: input.birdRightsTeamId ?? null,
     };
+  }
+
+  private async syncFreeAgencyProfiles(playerId: number) {
+    const profiles = await this.prisma.dfaProfile.findMany({
+      where: {
+        status: DfaProfileStatus.onMarket,
+        leaguePlayer: { playerId },
+      },
+      select: { marketId: true, leaguePlayerId: true },
+    });
+    for (const p of profiles) {
+      await this.dfaMarket.syncFacts(p.marketId, new Date(), [
+        p.leaguePlayerId,
+      ]);
+    }
   }
 
   async overview(leagueId: number, season?: number) {
@@ -890,6 +949,8 @@ export class SalaryService {
       birdYears: row.leaguePlayer.birdYears,
       yearsOfService: row.leaguePlayer.player.yearsOfService,
       yearsOfServiceEstimated: row.leaguePlayer.player.yearsOfServiceEstimated,
+      // V6: typed by a commissioner, rather than worked out from the draft year.
+      yearsOfServiceOverride: row.leaguePlayer.player.yearsOfServiceOverride,
       isRightsHeld: row.leaguePlayer.status === LeaguePlayerStatus.rightsHeld,
       startSeasonStartYear: row.startSeasonStartYear,
       endSeasonStartYear: row.endSeasonStartYear,

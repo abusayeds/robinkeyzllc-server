@@ -1,25 +1,31 @@
 import { Type } from 'class-transformer';
-import { IsInt, IsOptional, Max, Min, ValidateIf } from 'class-validator';
+import {
+  IsBoolean,
+  IsInt,
+  IsOptional,
+  Max,
+  Min,
+  ValidateIf,
+} from 'class-validator';
 
 /**
  * A commissioner correcting what the feed cannot supply.
  *
  * Bird years are a league fact — Rule 9.1 counts them from seasons under
  * contract in this league — so they live on `LeaguePlayer` and are edited per
- * league. Years of service is a fact about the player, and balldontlie
- * publishes no experience field on any tier, so AVORA counts it from completed
- * seasons with a game played and a commissioner corrects it when that count is
- * wrong — a draft-and-stash year, or a season missed through injury.
+ * league. Years of service is a fact about the player: V6 works it out from
+ * his draft year (or first NBA season), and a commissioner's figure
+ * overrides that until he sends `yearsOfServiceAuto` to go back to it.
  *
- * Either may be sent on its own.
+ * Any of them may be sent on its own.
  */
 export class EditPlayerServiceDto {
-  /** Rule 9.1 — capped at three, which is Full Bird. */
+  /** Rule 9.2 / V6 — Bird years have no maximum. */
   @IsOptional()
   @Type(() => Number)
   @IsInt()
   @Min(0)
-  @Max(3)
+  @Max(40)
   birdYears?: number;
 
   /** Nobody has played more than about 23 seasons; 30 is room to spare. */
@@ -29,6 +35,11 @@ export class EditPlayerServiceDto {
   @Min(0)
   @Max(30)
   yearsOfService?: number;
+
+  /** V6 — drop the override and use the automatic figure again. */
+  @IsOptional()
+  @IsBoolean()
+  yearsOfServiceAuto?: boolean;
 
   /**
    * Rule 9.1 — the team his bird years were earned under.

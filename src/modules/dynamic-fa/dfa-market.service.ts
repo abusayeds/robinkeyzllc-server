@@ -17,10 +17,12 @@ import {
   rollMotivation,
 } from './engine/agent';
 import {
+  ageAdjustmentPct,
   askingRange,
   computeAsk,
   marketTemperature,
   MarketContract,
+  roundTo100k,
   wantsPlayerOption,
   yearsWanted,
 } from './engine/ask';
@@ -38,6 +40,11 @@ export type PlayerFacts = {
   birdRightsTeamId: number | null;
   birdYears: number;
   birthdate: Date | null;
+  /**
+   * V6: his age as the feed reported it for his latest season. Used only
+   * when no birthdate has been imported, so he no longer shows as 27.
+   */
+  feedAge: number | null;
   yearsOfService: number;
   supermaxEligible: boolean;
   /** His last contract's final-year salary. */
@@ -55,6 +62,19 @@ export type PlayerFacts = {
   /** Was he on a fantasy roster before (§16 first-season rule)? */
   hasLeagueHistory: boolean;
 };
+
+/**
+ * His age today: from the imported birthdate, else the feed's age for his
+ * latest season, else 27 (the old default, now only for a player the feed
+ * has never reported).
+ */
+export function ageOf(
+  f: Pick<PlayerFacts, 'birthdate' | 'feedAge'>,
+  now: Date,
+): number {
+  if (f.birthdate) return ageOn(f.birthdate, now);
+  return f.feedAge ?? 27;
+}
 
 @Injectable()
 export class DfaMarketService {
@@ -87,7 +107,17 @@ export class DfaMarketService {
         birdYears: true,
         supermaxEligible: true,
         player: {
-          select: { name: true, birthdate: true, yearsOfService: true },
+          select: {
+            name: true,
+            birthdate: true,
+            yearsOfService: true,
+            seasonAverages: {
+              where: { age: { not: null } },
+              orderBy: { season: 'desc' },
+              take: 1,
+              select: { age: true },
+            },
+          },
         },
         contracts: {
           orderBy: [{ endSeasonStartYear: 'desc' }, { id: 'desc' }],
@@ -123,6 +153,7 @@ export class DfaMarketService {
             birdRightsTeamId: r.birdRightsTeamId,
             birdYears: r.birdYears,
             birthdate: r.player.birthdate,
+            feedAge: r.player.seasonAverages[0]?.age ?? null,
             yearsOfService: r.player.yearsOfService ?? 0,
             supermaxEligible: r.supermaxEligible,
             previousSalary: last?.years[0]?.salary ?? null,
@@ -274,7 +305,7 @@ export class DfaMarketService {
     const ranks = rankSet?.ranks ?? new Map<number, number>();
     const rank = ranks.get(input.f.playerId) ?? null;
     const isTop15 = rank !== null && rank <= 15;
-    const age = input.f.birthdate ? ageOn(input.f.birthdate, input.now) : 27;
+    const age = ageOf(input.f, input.now);
     const minimum = await this.ctx.minimumSalary(
       cap.salaryCap,
       input.f.yearsOfService,
@@ -382,6 +413,10 @@ export class DfaMarketService {
       Math.round((priced.ask.ask * hidden.floorPct) / 100),
     );
     const restricted = this.isRestricted(f);
+    // V6: once the regular season has started, every new free agent (a
+    // waived player, a late entrant) is on the minimum track.
+    const inSeason =
+      clock.mode === 'inSeason' || !!market.inSeasonAt || market.startedLate;
 
     const profile = await this.prisma.dfaProfile.upsert({
       where: {
@@ -434,7 +469,145 @@ export class DfaMarketService {
       },
       update: {},
     });
+    if (inSeason && !profile.minimumTrack) {
+      return this.toMinimumTrack(profile.id);
+    }
     return profile;
+  }
+
+  /**
+   * V6: the minimum track. He asks for his minimum for his years of service
+   * on a 1–2 year Veteran Minimum, whatever his age. This replaces his old
+   * ask, its range and its daily drops.
+   */
+  async toMinimumTrack(profileId: number) {
+    const p = await this.prisma.dfaProfile.findUniqueOrThrow({
+      where: { id: profileId },
+    });
+    if (p.status !== DfaProfileStatus.onMarket) return p;
+    return this.prisma.dfaProfile.update({
+      where: { id: p.id },
+      data: {
+        minimumTrack: true,
+        baseAsk: p.minSalary,
+        ask: p.minSalary,
+        floor: p.minSalary,
+        rangeLow: p.minSalary,
+        rangeHigh: p.minSalary,
+        yearsWanted: Math.min(2, p.yearsWanted),
+        wantsOption: false,
+        bumpPct: 0,
+      },
+    });
+  }
+
+  /**
+   * V6: keeps each on-market profile in step with the player's facts. A
+   * profile copies his age and years of service when it is made, so a
+   * birthdate imported later or a commissioner's years-of-service edit never
+   * reached free agency ("it doesn't save"). When either has changed, his
+   * minimum, maximum, years wanted and option wish are worked out again, and
+   * his ask moves by the change in the age adjustment only, so price drops,
+   * interest bumps and temperature already applied are kept. Hidden values
+   * are never redrawn. Returns how many profiles changed.
+   */
+  async syncFacts(
+    marketId: number,
+    now = new Date(),
+    leaguePlayerIds?: number[],
+  ) {
+    const profiles = await this.prisma.dfaProfile.findMany({
+      where: {
+        marketId,
+        status: DfaProfileStatus.onMarket,
+        ...(leaguePlayerIds ? { leaguePlayerId: { in: leaguePlayerIds } } : {}),
+      },
+    });
+    if (!profiles.length) return 0;
+    const market = await this.prisma.dfaMarket.findUniqueOrThrow({
+      where: { id: marketId },
+    });
+    const facts = await this.facts(profiles.map((p) => p.leaguePlayerId));
+    let cap: Awaited<ReturnType<DfaContextService['capFor']>> | null = null;
+    let settings: Awaited<
+      ReturnType<DfaMarketService['agentSettings']>
+    > | null = null;
+    let changed = 0;
+    for (const p of profiles) {
+      const f = facts.get(p.leaguePlayerId);
+      if (!f) continue;
+      const age = ageOf(f, now);
+      if (age === p.age && f.yearsOfService === p.yearsOfService) continue;
+      cap ??= await this.ctx.capFor(market.leagueId, market.seasonStartYear);
+      settings ??= await this.agentSettings();
+      const tuning = settings.tuning;
+      const minimum = await this.ctx.minimumSalary(
+        cap.salaryCap,
+        f.yearsOfService,
+      );
+      const max = maxSalary({
+        salaryCap: cap.salaryCap,
+        yearsOfService: f.yearsOfService,
+        previousFinalYearSalary: f.previousSalary,
+        isTop15: p.isTop15,
+        supermaxEligible: false,
+        ownTeam: false,
+        signAndTrade: false,
+        rookieExtension: false,
+      }).amount;
+      const hidden = rollHiddenValues(p.seed, tuning.hidden);
+      const wanted = yearsWanted({
+        age,
+        ownTeamWithBird: p.homeHasBird,
+        oldPlayerDraw: hidden.oldPlayerDraw,
+      });
+      const base = {
+        age,
+        yearsOfService: f.yearsOfService,
+        minSalary: minimum,
+        maxSalary: max,
+      };
+      if (p.minimumTrack) {
+        await this.prisma.dfaProfile.update({
+          where: { id: p.id },
+          data: {
+            ...base,
+            baseAsk: minimum,
+            ask: minimum,
+            floor: minimum,
+            rangeLow: minimum,
+            rangeHigh: minimum,
+            yearsWanted: Math.min(2, wanted),
+            wantsOption: false,
+          },
+        });
+        changed += 1;
+        continue;
+      }
+      const agePct = ageAdjustmentPct(age, tuning.age);
+      const ratio = (1 + agePct / 100) / (1 + p.agePct / 100);
+      const clamp = (v: number) => Math.min(max, Math.max(minimum, v));
+      const ask = p.isTop15 ? max : clamp(roundTo100k(p.ask * ratio));
+      const baseAsk = p.isTop15 ? max : clamp(roundTo100k(p.baseAsk * ratio));
+      const range = askingRange(ask, p.rangePosition, tuning.rangeWidthPct);
+      await this.prisma.dfaProfile.update({
+        where: { id: p.id },
+        data: {
+          ...base,
+          agePct,
+          baseAsk,
+          ask,
+          floor: Math.max(minimum, Math.round((ask * p.floorPct) / 100)),
+          rangeLow: range.low,
+          rangeHigh: range.high,
+          yearsWanted: wanted,
+          wantsOption: wantsPlayerOption(p.isTop15, age),
+          minimumTrack: ask <= minimum,
+        },
+      });
+      changed += 1;
+    }
+    return changed;
   }
 
   /**

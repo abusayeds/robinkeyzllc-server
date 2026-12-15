@@ -7,6 +7,7 @@ import {
 } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
+import { TIER_LABEL } from '../cap/cap.tiers';
 import { DfaContextService } from './dfa-context.service';
 import { DfaOffersService, FUNDING_LABEL } from './dfa-offers.service';
 import { DfaTradesService } from './dfa-trades.service';
@@ -98,7 +99,10 @@ export class DfaViewsService {
       select: { id: true },
     });
     const status = await this.status(leagueId, now);
-    if (!market) return { status, players: [] };
+    const teamFinances = teamId
+      ? await this.teamFinances(leagueId, teamId, clock.seasonStartYear)
+      : null;
+    if (!market) return { status, teamFinances, players: [] };
 
     const profiles = await this.prisma.dfaProfile.findMany({
       where: {
@@ -222,7 +226,53 @@ export class DfaViewsService {
           : null,
       };
     });
-    return { status, players };
+    return { status, teamFinances, players };
+  }
+
+  /**
+   * V6 (page 16, screen fix 6): the team's money on the free agency page,
+   * as the Trade Center card shows it: cap space, room under the tax and
+   * each apron, and the roster. Agreed-but-unsigned deals count (§5).
+   */
+  async teamFinances(
+    leagueId: number,
+    teamId: number,
+    seasonStartYear: number,
+  ) {
+    const pos = await this.ctx.teamPosition(leagueId, teamId, seasonStartYear);
+    const team = await this.prisma.team.findUnique({
+      where: { id: teamId },
+      select: { name: true, abbr: true, logo: true },
+    });
+    const line = (label: string, limit: number, salary: number) => ({
+      label,
+      limit,
+      room: limit - salary,
+    });
+    return {
+      teamId,
+      name: team?.name ?? '',
+      abbr: team?.abbr ?? '',
+      logo: team?.logo ?? null,
+      tier: pos.tier,
+      tierLabel: TIER_LABEL[pos.tier],
+      payroll: pos.payroll,
+      capSpace: Math.max(0, pos.cap.salaryCap - pos.payroll),
+      // Cap holds count against the cap only; the tax and aprons read the
+      // payroll without them.
+      lines: [
+        line('Salary cap', pos.cap.salaryCap, pos.payroll),
+        line('Luxury tax', pos.cap.luxuryTax, pos.taxPayroll),
+        line('First apron', pos.cap.firstApron, pos.taxPayroll),
+        line('Second apron', pos.cap.secondApron, pos.taxPayroll),
+      ],
+      roster: {
+        count: pos.rosterCount + pos.agreedStandard,
+        max: pos.maxRoster,
+      },
+      twoWay: { count: pos.twoWayCount + pos.agreedTwoWay, max: pos.maxTwoWay },
+      hardCap: pos.hardCap,
+    };
   }
 
   /** One team's offers across the market, for its "My offers" list. */

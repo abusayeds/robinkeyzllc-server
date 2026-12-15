@@ -806,6 +806,17 @@ export class LeagueService {
       ? await this.averageSalary.lockRollover(leagueId, targetYear)
       : null;
 
+    // V6 (page 16, item 8) — Bird years have no maximum: every player on a
+    // roster through the season just ended earns one more with his team (before the cap holds below read it), for
+    // as long as he stays. Rights travel with him in a trade, so the team
+    // rostering him now is the one holding them.
+    const birdYearsAdded = await this.prisma.$executeRaw`
+      UPDATE "LeaguePlayer"
+      SET "birdYears" = "birdYears" + 1, "birdRightsTeamId" = "teamId"
+      WHERE "leagueId" = ${leagueId}
+        AND "status" = 'rostered'
+        AND "teamId" IS NOT NULL`;
+
     // V6 — the new league year opens with a cap hold for every player whose
     // contract just expired and whose rights his team still holds, worked out
     // against the average just locked.
@@ -816,6 +827,7 @@ export class LeagueService {
     return {
       season: target,
       created: rows.length,
+      birdYearsAdded,
       capHoldsCreated: holds?.created ?? 0,
       hardCapsCleared: hardCaps.cleared,
       averagePlayerSalary: average?.estimatedAverage ?? null,

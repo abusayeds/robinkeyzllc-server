@@ -4,6 +4,7 @@ import {
   ContractSource,
   ContractType,
   DfaFunding,
+  DfaOffer,
   DfaOfferKind,
   DfaOfferStatus,
   DfaReply,
@@ -22,18 +23,13 @@ import { NewsPublisher } from '../news/news.publisher';
 import {
   DfaContextService,
   etMidnight,
-  HOUR,
   LeagueClock,
 } from './dfa-context.service';
 import { DfaMarketService } from './dfa-market.service';
 import { DfaNotifyService } from './dfa-notify.service';
 import { DfaOffersService } from './dfa-offers.service';
 import { DfaStrengthService } from './dfa-strength.service';
-import {
-  isFranchiseIcon,
-  replyDelayHours,
-  type Motivation,
-} from './engine/agent';
+import { isFranchiseIcon, type Motivation } from './engine/agent';
 import { yearsWanted } from './engine/ask';
 import {
   addMonths,
@@ -55,7 +51,12 @@ import {
   shortMoney,
   type SalaryRules,
 } from './engine/salary';
-import { lengthAdjustmentPct, offerValue, type Tier } from './engine/scoring';
+import {
+  offerValue,
+  visibleOfferValue,
+  type ScoringTable,
+  type Tier,
+} from './engine/scoring';
 
 export type ExtensionInput = {
   salaries: number[];
@@ -339,6 +340,37 @@ export class DfaExtensionsService {
     );
   }
 
+  /**
+   * V6: what the owner can see (length, options, home team), for the live
+   * check and the refill by years. His motivation and the team's tier count
+   * only in his answer (valueOf).
+   */
+  visibleValueOf(
+    s: {
+      wants: number;
+      wantsOption: boolean;
+      isTop15: boolean;
+      tuning: { scoring: ScoringTable };
+    },
+    input: Pick<ExtensionInput, 'salaries' | 'playerOption' | 'teamOption'>,
+  ) {
+    return visibleOfferValue(
+      {
+        salaries: input.salaries,
+        twoWay: false,
+        hasPlayerOption: !!input.playerOption,
+        hasTeamOptionOrPartial: !!input.teamOption,
+        isHomeTeam: true,
+      },
+      {
+        yearsWanted: s.wants,
+        wantsPlayerOption: s.wantsOption,
+        isTop15: s.isTop15,
+      },
+      s.tuning.scoring,
+    );
+  }
+
   /** The extension screen (§20): exact ask, filled in; or the most he can be offered. */
   async screen(
     leagueId: number,
@@ -370,26 +402,35 @@ export class DfaExtensionsService {
       legalChangePcts: Array.from({ length: 9 }, (_, i) => i),
       offersLeft: s.offersLeft,
       // §20: changing the years refills to his ask at that length.
-      neededByYears: [1, 2, 3, 4, 5].map((n) => ({
-        years: n,
-        average: Math.round(
-          s.ask /
-            (1 +
-              lengthAdjustmentPct(n, s.wants, s.isTop15, s.tuning.scoring) /
-                100),
-        ),
-      })),
+      neededByYears: [1, 2, 3, 4, 5].map((n) => {
+        const pct = this.visibleValueOf(s, {
+          salaries: Array.from({ length: n }, () => 1),
+          playerOption: s.wantsOption && n > 1,
+          teamOption: false,
+        }).adjustments.reduce((t, a) => t + a.pct, 0);
+        return { years: n, average: Math.round(s.ask / (1 + pct / 100)) };
+      }),
       fill: {
         salaries,
         shape: askAbove ? 'rising' : 'flat',
         changePct: askAbove ? 8 : 0,
-        playerOption: s.wantsOption,
+        playerOption: s.wantsOption && salaries.length > 1,
         note: askAbove
           ? 'This is the most you can offer. He may choose to wait for free agency.'
           : null,
       },
       note: 'The current season doesn’t change: the extension starts the season after his current deal ends.',
       lastOffer: s.existing ? this.offers.ownView(s.existing) : null,
+      // V6: every extension offer this season, newest first, with his answer.
+      previousOffers: s.existing
+        ? await this.offers.previousOffers({
+            leagueId,
+            teamId,
+            leaguePlayerId,
+            seasonStartYear: s.existing.seasonStartYear,
+            extension: true,
+          })
+        : [],
     };
   }
 
@@ -418,7 +459,7 @@ export class DfaExtensionsService {
     const s = await this.state(leagueId, teamId, leaguePlayerId);
     if (!s.eligible) return { problems: [s.reason] };
     const problems = this.problems(s, input);
-    const v = this.valueOf(s, teamId, input);
+    const v = this.visibleValueOf(s, input);
     return {
       problems,
       // The Fix to nearest legal amounts button (§20).
@@ -483,14 +524,9 @@ export class DfaExtensionsService {
       throw new AppError(HttpStatus.BAD_REQUEST, problems.join(' '));
     const v = this.valueOf(s, teamId, input);
     const seq = (s.existing?.offersUsed ?? 0) + 1;
-    const due = new Date(
-      now.getTime() +
-        replyDelayHours(
-          s.trait.seed,
-          `ext:${s.clock.seasonStartYear}:${teamId}:${seq}`,
-        ) *
-          HOUR,
-    );
+    // V6: an extension is answered the moment it is sent. Only while free
+    // agency is paused does it wait, and the next tick answers it.
+    const due = now;
     const data = {
       status: DfaOfferStatus.sent,
       funding: DfaFunding.birdRights,
@@ -529,10 +565,15 @@ export class DfaExtensionsService {
       await this.offers.logRevision(tx, saved.id, 'sent', saved.status, saved);
       return saved;
     });
-    return this.offers.ownView(row);
+    if (s.clock.paused) return this.offers.ownView(row);
+    await this.answer(s.clock, row, now, false);
+    const answered = await this.prisma.dfaOffer.findUniqueOrThrow({
+      where: { id: row.id },
+    });
+    return this.offers.ownView(answered);
   }
 
-  /** Answers due extension offers (2–6 hours after sending, as with all offers). */
+  /** Answers extension offers still waiting (sent while free agency was paused). */
   async processReplies(clock: LeagueClock, now = new Date()) {
     if (clock.paused) return 0;
     const due = await this.prisma.dfaOffer.findMany({
@@ -543,64 +584,75 @@ export class DfaExtensionsService {
         replyDueAt: { lte: now },
       },
     });
-    for (const offer of due) {
-      const s = await this.state(
-        clock.leagueId,
-        offer.teamId,
-        offer.leaguePlayerId,
-        now,
-      ).catch(() => null);
-      if (!s || !s.eligible) {
-        await this.prisma.dfaOffer.update({
+    for (const offer of due) await this.answer(clock, offer, now, true);
+    return due.length;
+  }
+
+  /** He signs if the offer meets what he'll accept; otherwise "Not enough". */
+  async answer(
+    clock: LeagueClock,
+    offer: DfaOffer,
+    now: Date,
+    notifyTeam: boolean,
+  ) {
+    const s = await this.state(
+      clock.leagueId,
+      offer.teamId,
+      offer.leaguePlayerId,
+      now,
+    ).catch(() => null);
+    if (!s || !s.eligible) {
+      await this.prisma.dfaOffer.update({
+        where: { id: offer.id },
+        data: {
+          status: DfaOfferStatus.declined,
+          reply: DfaReply.declined,
+          repliedAt: now,
+          message:
+            s && !s.eligible ? s.reason : 'He can no longer be extended.',
+        },
+      });
+      return;
+    }
+    // Re-scored now: his ask may have moved with a rankings import.
+    const v = this.valueOf(s, offer.teamId, offer);
+    const most = fromYear1(s.limit, offer.salaries.length, 'rising', 8);
+    const mostValue = this.valueOf(s, offer.teamId, {
+      salaries: most,
+      playerOption: offer.playerOption,
+      teamOption: offer.teamOption,
+    }).value;
+    const answer = extensionAnswer({
+      ask: s.ask,
+      limit: s.limit,
+      value: v.value,
+      maxOfferValue: mostValue,
+      motivation: s.motivation,
+      tier: s.tier,
+      franchiseIcon: s.franchiseIcon,
+    });
+    if (!answer.agreed) {
+      await this.prisma.$transaction(async (tx) => {
+        const row = await tx.dfaOffer.update({
           where: { id: offer.id },
           data: {
             status: DfaOfferStatus.declined,
-            reply: DfaReply.declined,
+            reply: DfaReply.notEnough,
             repliedAt: now,
-            message:
-              s && !s.eligible ? s.reason : 'He can no longer be extended.',
+            message: answer.message,
+            value: v.value,
           },
         });
-        continue;
-      }
-      // Re-scored now: his ask may have moved with a rankings import.
-      const v = this.valueOf(s, offer.teamId, offer);
-      const most = fromYear1(s.limit, offer.salaries.length, 'rising', 8);
-      const mostValue = this.valueOf(s, offer.teamId, {
-        salaries: most,
-        playerOption: offer.playerOption,
-        teamOption: offer.teamOption,
-      }).value;
-      const answer = extensionAnswer({
-        ask: s.ask,
-        limit: s.limit,
-        value: v.value,
-        maxOfferValue: mostValue,
-        motivation: s.motivation,
-        tier: s.tier,
-        franchiseIcon: s.franchiseIcon,
+        await this.offers.logRevision(
+          tx,
+          row.id,
+          'declined',
+          row.status,
+          row,
+          answer.message,
+        );
       });
-      if (!answer.agreed) {
-        await this.prisma.$transaction(async (tx) => {
-          const row = await tx.dfaOffer.update({
-            where: { id: offer.id },
-            data: {
-              status: DfaOfferStatus.declined,
-              reply: DfaReply.notEnough,
-              repliedAt: now,
-              message: answer.message,
-              value: v.value,
-            },
-          });
-          await this.offers.logRevision(
-            tx,
-            row.id,
-            'declined',
-            row.status,
-            row,
-            answer.message,
-          );
-        });
+      if (notifyTeam) {
         await this.notify.teams(
           clock.leagueId,
           [offer.teamId],
@@ -608,11 +660,10 @@ export class DfaExtensionsService {
           answer.message,
           '/my-team/contracts',
         );
-        continue;
       }
-      await this.signExtension(clock, s, offer, now);
+      return;
     }
-    return due.length;
+    await this.signExtension(clock, s, offer, now);
   }
 
   /** Signed immediately: new years added, option picked up, 6-month trade block, news. */

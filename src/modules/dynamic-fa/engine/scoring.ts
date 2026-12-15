@@ -13,7 +13,7 @@ export const TIER_LABEL: Record<Tier, string> = {
 };
 
 export type ScoringTable = {
-  yearShortPct: number; // −10 per year short
+  yearShortPct: number; // −5 per year short (V6; was −10)
   yearExtraPct: number; // +5 per extra year (0 for top-15)
   playerOptionPct: number; // +5 when he asked for it and it's included
   teamOptionOrPartialPct: number; // −5
@@ -25,7 +25,7 @@ export type ScoringTable = {
 };
 
 export const DEFAULT_SCORING: ScoringTable = {
-  yearShortPct: -10,
+  yearShortPct: -5,
   yearExtraPct: 5,
   playerOptionPct: 5,
   teamOptionOrPartialPct: -5,
@@ -64,7 +64,7 @@ export type PlayerForScoring = {
 
 export type Adjustment = { label: string; pct: number };
 
-/** Length adjustment alone: −10% per year short, +5% per extra year. */
+/** Length adjustment alone: −5% per year short (V6), +5% per extra year. */
 export function lengthAdjustmentPct(
   years: number,
   yearsWanted: number,
@@ -161,6 +161,38 @@ export function offerValue(
   const adj = adjustments(offer, player, table);
   const sum = adj.reduce((s, a) => s + a.pct, 0);
   return { value: Math.round(aav * (1 + sum / 100)), aav, adjustments: adj };
+}
+
+/**
+ * V6 (page 16, item 3): the value an owner can work out for himself, from
+ * what he can see: the length against the years wanted, the options, and the
+ * plain home-team bonus. Hidden motivation (the Loyal home bonus), team tier
+ * and a burned bridge count only when the player decides, so the live check,
+ * the "For N years" line and the agent's reply (counter, meets ask, declined)
+ * all use this and give nothing hidden away.
+ */
+export function visibleOfferValue(
+  offer: Pick<
+    OfferForScoring,
+    | 'salaries'
+    | 'twoWay'
+    | 'hasPlayerOption'
+    | 'hasTeamOptionOrPartial'
+    | 'isHomeTeam'
+  >,
+  player: Pick<
+    PlayerForScoring,
+    'yearsWanted' | 'wantsPlayerOption' | 'isTop15'
+  >,
+  table: ScoringTable = DEFAULT_SCORING,
+) {
+  // Money first, middle tier, no tenure: no tier bonus and only the plain
+  // home-team bonus, whatever his real motivation.
+  return offerValue(
+    { ...offer, teamId: 0, tier: 'middle', burnedBridge: false },
+    { ...player, motivation: 'moneyFirst', yearsWithTeam: 0 },
+    table,
+  );
 }
 
 // ---------------------------------------------------------------------------

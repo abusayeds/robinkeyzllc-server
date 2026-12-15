@@ -6,6 +6,7 @@ import {
   DfaOfferKind,
   DfaOfferStatus,
   DfaProfileStatus,
+  DfaReply,
   DfaWithdrawnBy,
   LeaguePlayerStatus,
   LeagueRole,
@@ -38,6 +39,7 @@ import {
 import {
   MAX_GROUP_SIZE,
   offerLimit,
+  replyToOffer,
   WITHDRAW_COOLDOWN_HOURS,
   type MarketMode,
 } from './engine/negotiation';
@@ -58,7 +60,7 @@ import {
   type SalaryRules,
   type Shape,
 } from './engine/salary';
-import { lengthAdjustmentPct, offerValue, type Tier } from './engine/scoring';
+import { offerValue, visibleOfferValue, type Tier } from './engine/scoring';
 
 export type OfferInput = {
   leaguePlayerId: number;
@@ -441,8 +443,15 @@ export class DfaOffersService {
       s.position.teamId,
       s.now,
     );
+    // V6 (page 16, item 9): listed with what is left of it. Each exception
+    // is used once, so the most a signing can use is the largest one.
     if (dpe.length > 0)
-      push(DfaFunding.disabledPlayerException, true, null, null);
+      push(
+        DfaFunding.disabledPlayerException,
+        true,
+        null,
+        Math.max(...dpe.map((d) => d.amount)),
+      );
 
     // Sign-and-trade: the team holding his rights signs him and trades him.
     if (
@@ -756,6 +765,48 @@ export class DfaOffersService {
     );
   }
 
+  /**
+   * V6: the value from what the owner can see — length, options, home team.
+   * Used for the live check, the "For N years" line and the agent's reply;
+   * hidden motivation and team tier count only when he decides (score()).
+   */
+  visible(
+    s: Pick<Situation, 'profile' | 'tuning'>,
+    input: {
+      teamId: number;
+      salaries: number[];
+      twoWay: boolean;
+      playerOption: boolean;
+      teamOption: boolean;
+      contractType: ContractType;
+      guaranteedAmounts?: number[];
+    },
+  ) {
+    const partial =
+      input.contractType === ContractType.nonGuaranteed ||
+      (input.contractType === ContractType.partiallyGuaranteed &&
+        (input.guaranteedAmounts ?? []).some((g, i) => g < input.salaries[i]));
+    const salaries = input.twoWay
+      ? input.salaries.map(() => s.profile.minSalary)
+      : input.salaries;
+    const v = visibleOfferValue(
+      {
+        salaries,
+        twoWay: input.twoWay,
+        hasPlayerOption: input.playerOption,
+        hasTeamOptionOrPartial: input.teamOption || partial,
+        isHomeTeam: s.profile.homeTeamId === input.teamId,
+      },
+      {
+        yearsWanted: s.profile.yearsWanted,
+        wantsPlayerOption: s.profile.wantsOption,
+        isTop15: s.profile.isTop15,
+      },
+      s.tuning.scoring,
+    );
+    return { ...v, pct: v.adjustments.reduce((t, a) => t + a.pct, 0) };
+  }
+
   /** The live check line under the numbers (§20). Never shows the exact ask in free agency. */
   liveCheck(s: Situation, value: number, aav: number, years: number) {
     if (s.kind === DfaOfferKind.ownWindow) {
@@ -827,12 +878,18 @@ export class DfaOffersService {
 
     // §20 fill: exact ask (own window) or the middle of the range (FA),
     // adjusted for the length, capped by his max and the funding source.
-    const lengthAdj = lengthAdjustmentPct(
-      years,
-      s.profile.yearsWanted,
-      s.profile.isTop15,
-      s.tuning.scoring,
-    );
+    // V6: by the same visible formula as the live check (length, the option
+    // he wants on a multi-year deal, home team), never anything hidden.
+    const pctFor = (n: number) =>
+      this.visible(s, {
+        teamId,
+        salaries: Array.from({ length: n }, () => 1),
+        twoWay: false,
+        playerOption: s.profile.wantsOption && n > 1,
+        teamOption: false,
+        contractType: ContractType.standard,
+      }).pct;
+    const lengthAdj = pctFor(years);
     const target = own
       ? s.profile.ask
       : Math.round((s.profile.rangeLow + s.profile.rangeHigh) / 2);
@@ -840,27 +897,12 @@ export class DfaOffersService {
     // §20: changing the years refills to what he'd need at that length.
     const neededByYears = [1, 2, 3, 4, 5].map((n) => ({
       years: n,
-      average: Math.round(
-        target /
-          (1 +
-            lengthAdjustmentPct(
-              n,
-              s.profile.yearsWanted,
-              s.profile.isTop15,
-              s.tuning.scoring,
-            ) /
-              100),
-      ),
+      average: Math.round(target / (1 + pctFor(n) / 100)),
       range: own
         ? null
         : rangeAtLength(
             { low: s.profile.rangeLow, high: s.profile.rangeHigh },
-            lengthAdjustmentPct(
-              n,
-              s.profile.yearsWanted,
-              s.profile.isTop15,
-              s.tuning.scoring,
-            ),
+            pctFor(n),
           ),
     }));
     let fillNote: string | null = null;
@@ -872,19 +914,14 @@ export class DfaOffersService {
     const salaries = s.profile.minimumTrack
       ? await this.minimumSalaries(s, Math.min(years, 2))
       : fromYear1(average, years, 'flat', 0);
-    const value = this.score(
-      s,
-      {
-        teamId,
-        salaries,
-        twoWay: false,
-        playerOption: s.profile.wantsOption,
-        teamOption: false,
-        contractType: ContractType.standard,
-      },
-      s.tier,
-      !!s.existing?.burnedBridge,
-    );
+    const value = this.visible(s, {
+      teamId,
+      salaries,
+      twoWay: false,
+      playerOption: s.profile.wantsOption && salaries.length > 1,
+      teamOption: false,
+      contractType: ContractType.standard,
+    });
     const range = rangeAtLength(
       { low: s.profile.rangeLow, high: s.profile.rangeHigh },
       lengthAdj,
@@ -953,7 +990,7 @@ export class DfaOffersService {
         shape: 'flat' as Shape,
         changePct: 0,
         salaries,
-        playerOption: s.profile.wantsOption,
+        playerOption: s.profile.wantsOption && salaries.length > 1,
         note: fillNote,
         // Owners never see an offer's score (§15), so no value here.
         liveCheck: this.liveCheck(s, value.value, value.aav, salaries.length),
@@ -973,6 +1010,13 @@ export class DfaOffersService {
         barred: s.profile.barredTeamIds.includes(teamId),
       },
       myOffer: s.existing ? this.ownView(s.existing) : null,
+      previousOffers: await this.previousOffers({
+        leagueId,
+        teamId,
+        leaguePlayerId,
+        seasonStartYear: s.clock.seasonStartYear,
+        extension: false,
+      }),
       groups: groups.map((g) => ({
         id: g.id,
         funding: g.funding,
@@ -1260,6 +1304,15 @@ export class DfaOffersService {
       s.tier,
       burnedBridge,
     );
+    const seen = this.visible(s, {
+      teamId,
+      salaries: input.salaries,
+      twoWay,
+      playerOption: !!input.playerOption,
+      teamOption: !!input.teamOption,
+      contractType: input.contractType,
+      guaranteedAmounts: input.guaranteedAmounts,
+    });
     if (isFinal && value.value < existing!.value) {
       throw new AppError(
         HttpStatus.BAD_REQUEST,
@@ -1321,8 +1374,21 @@ export class DfaOffersService {
     const seed = s.profile.seed;
     const seq = (existing?.offersUsed ?? 0) + (isFinal ? 0 : 1);
     const offerKey = `${s.kind}:${teamId}:${seq}:${isFinal ? 'final' : ''}`;
-    const delayH = replyDelayHours(seed, offerKey);
+    const delayH = replyDelayHours(seed, offerKey, s.mode === 'inSeason');
     const replyDueAt = new Date(now.getTime() + delayH * HOUR);
+    // V6: an offer below his asking range is declined the moment it is sent,
+    // with no 2–6 hour wait. It still uses one of the team's offers.
+    const instant =
+      s.kind === DfaOfferKind.freeAgency
+        ? replyToOffer({
+            value: seen.value,
+            ask: s.profile.ask,
+            rangeLow: s.profile.rangeLow,
+            minimumTrack: s.profile.minimumTrack,
+          })
+        : null;
+    const autoDeclined = instant?.kind === 'declined';
+    const autoMessage = autoDeclined ? instant.reason : null;
 
     const saved = await this.prisma.$transaction(async (tx) => {
       if (conflicting.length > 0) {
@@ -1334,7 +1400,11 @@ export class DfaOffersService {
         );
       }
       const data = {
-        status: isFinal ? DfaOfferStatus.final : DfaOfferStatus.sent,
+        status: autoDeclined
+          ? DfaOfferStatus.declined
+          : isFinal
+            ? DfaOfferStatus.final
+            : DfaOfferStatus.sent,
         funding: input.funding,
         contractType: input.contractType,
         salaries: input.salaries,
@@ -1361,11 +1431,11 @@ export class DfaOffersService {
         adjustments: value.adjustments as unknown as Prisma.InputJsonValue,
         burnedBridge,
         sentAt: now,
-        replyDueAt,
-        repliedAt: null,
-        reply: null,
+        replyDueAt: autoDeclined ? now : replyDueAt,
+        repliedAt: autoDeclined ? now : null,
+        reply: autoDeclined ? DfaReply.declined : null,
         counterAsk: null,
-        message: null,
+        message: autoMessage,
         groupId,
         isFinal,
         isOfferSheet,
@@ -1406,10 +1476,22 @@ export class DfaOffersService {
         row.status,
         row,
       );
+      if (autoDeclined) {
+        await this.logRevision(
+          tx,
+          row.id,
+          DfaReply.declined,
+          row.status,
+          row,
+          autoMessage ?? undefined,
+        );
+      }
 
       // §11 / §12: the first offer starts a 24-hour clock (minimum track
-      // after opening day, and every player in-season).
+      // after opening day, and every player in-season). A declined offer
+      // starts nothing.
       const clockRuns =
+        !autoDeclined &&
         (mode === 'inSeason' || (s.profile.minimumTrack && mode === 'open')) &&
         !s.profile.clockEndsAt;
       if (clockRuns) {
@@ -1422,6 +1504,100 @@ export class DfaOffersService {
     });
 
     return this.ownView(saved);
+  }
+
+  /**
+   * V6 (page 16, screen fix 3): the team's offers to this player in this
+   * free agency (extensions: this season), newest first, each with the date,
+   * years, average per year, options and his reply. Read from the revision
+   * log: every sent / revised / final entry is one offer, and the first reply
+   * logged after it is his answer to it.
+   */
+  async previousOffers(input: {
+    leagueId: number;
+    teamId: number;
+    leaguePlayerId: number;
+    seasonStartYear: number;
+    extension: boolean;
+  }) {
+    const offers = await this.prisma.dfaOffer.findMany({
+      where: {
+        leagueId: input.leagueId,
+        teamId: input.teamId,
+        leaguePlayerId: input.leaguePlayerId,
+        seasonStartYear: input.seasonStartYear,
+        kind: input.extension
+          ? DfaOfferKind.extension
+          : { not: DfaOfferKind.extension },
+      },
+      select: {
+        revisions: { orderBy: { seq: 'asc' } },
+      },
+    });
+    const SENT = new Set(['sent', 'revised', 'final']);
+    const replyText = (r: {
+      event: string;
+      counterAsk: number | null;
+      note: string | null;
+    }): string => {
+      switch (r.event) {
+        case DfaReply.meetsAsk:
+          return 'Meets his ask';
+        case DfaReply.counter:
+          return r.counterAsk
+            ? `Countered at ${money(r.counterAsk)} / yr`
+            : 'Countered';
+        case DfaReply.declined:
+        case DfaReply.notEnough:
+          return r.note ?? 'Declined';
+        case DfaReply.agreed:
+          return 'Agreed';
+        case 'signed':
+          return 'Signed';
+        case 'withdrawn':
+          return 'Withdrawn';
+        case 'matched':
+          return 'Matched by his team';
+        default:
+          return r.note ?? r.event;
+      }
+    };
+    const out: {
+      at: Date;
+      final: boolean;
+      years: number;
+      average: number;
+      playerOption: boolean;
+      teamOption: boolean;
+      reply: string;
+    }[] = [];
+    for (const o of offers) {
+      let current: (typeof out)[number] | null = null;
+      for (const r of o.revisions) {
+        if (SENT.has(r.event)) {
+          // A newer offer replaces the last one; if he never answered it,
+          // say so.
+          if (current && !current.reply) current.reply = 'Replaced';
+          current = {
+            at: r.createdAt,
+            final: r.event === 'final',
+            years: r.salaries.length,
+            average: Math.round(
+              r.salaries.reduce((t, v) => t + v, 0) /
+                Math.max(1, r.salaries.length),
+            ),
+            playerOption: r.playerOption,
+            teamOption: r.teamOption,
+            reply: '',
+          };
+          out.push(current);
+        } else if (current && !current.reply) {
+          current.reply = replyText(r);
+        }
+      }
+      if (current && !current.reply) current.reply = 'Waiting on his agent';
+    }
+    return out.sort((a, b) => b.at.getTime() - a.at.getTime());
   }
 
   async logRevision(
@@ -1798,20 +1974,15 @@ export class DfaOffersService {
           )
         : fixToLegal(input.salaries, rules);
     const { problems } = await this.check(s, { ...input, salaries });
-    const value = this.score(
-      s,
-      {
-        teamId,
-        salaries,
-        twoWay,
-        playerOption: !!input.playerOption,
-        teamOption: !!input.teamOption,
-        contractType: input.contractType,
-        guaranteedAmounts: input.guaranteedAmounts,
-      },
-      s.tier,
-      !!s.existing?.burnedBridge,
-    );
+    const value = this.visible(s, {
+      teamId,
+      salaries,
+      twoWay,
+      playerOption: !!input.playerOption,
+      teamOption: !!input.teamOption,
+      contractType: input.contractType,
+      guaranteedAmounts: input.guaranteedAmounts,
+    });
     return {
       salaries,
       problems,
@@ -1834,26 +2005,17 @@ export class DfaOffersService {
       ...input,
       salaries,
     });
-    const value = this.score(
-      s,
-      {
-        teamId,
-        salaries,
-        twoWay,
-        playerOption: !!input.playerOption,
-        teamOption: !!input.teamOption,
-        contractType: input.contractType,
-        guaranteedAmounts: input.guaranteedAmounts,
-      },
-      s.tier,
-      !!s.existing?.burnedBridge,
-    );
-    const lengthAdj = lengthAdjustmentPct(
-      salaries.length,
-      s.profile.yearsWanted,
-      s.profile.isTop15,
-      s.tuning.scoring,
-    );
+    const value = this.visible(s, {
+      teamId,
+      salaries,
+      twoWay,
+      playerOption: !!input.playerOption,
+      teamOption: !!input.teamOption,
+      contractType: input.contractType,
+      guaranteedAmounts: input.guaranteedAmounts,
+    });
+    // V6: the "For N years" line uses the live check's formula.
+    const lengthAdj = value.pct;
     return {
       problems,
       conflictingOfferIds: conflicting,
@@ -1983,6 +2145,15 @@ export class DfaOffersService {
         : '',
       hardCap: s.position.hardCap,
       notes,
+      // V6 (page 16, item 5): the screen shows full salaries, so the
+      // in-season Year 1 cap hit gets its own line under them.
+      prorated:
+        rows[0] && s.mode === 'inSeason' && !twoWay
+          ? {
+              seasonStartYear: rows[0].seasonStartYear,
+              amount: rows[0].thisDeal,
+            }
+          : null,
     };
   }
 

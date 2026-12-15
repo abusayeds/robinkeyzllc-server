@@ -501,7 +501,8 @@ export class PlayerService {
       await this.prisma.$executeRaw`
         UPDATE "Player" AS p
         SET "yearsOfService" = v."yearsOfService",
-            "yearsOfServiceEstimated" = false
+            "yearsOfServiceEstimated" = false,
+            "yearsOfServiceOverride" = true
         FROM (VALUES ${values}) AS v("id", "yearsOfService")
         WHERE p."id" = v."id"
       `;

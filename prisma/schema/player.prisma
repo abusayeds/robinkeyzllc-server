@@ -75,6 +75,10 @@ model Player {
   // for anyone who missed a whole season.
   yearsOfService          Int?
   yearsOfServiceEstimated Boolean @default(false)
+  // V6: set when a commissioner (or the Super Admin import) typed the
+  // figure. Otherwise it is worked out every night from the draft year, or
+  // for an undrafted player from his first NBA season.
+  yearsOfServiceOverride  Boolean @default(false)
 
   // Also absent from balldontlie, so a super admin imports birthdates
   // separately. A calendar date, not an instant: a birthday does not move

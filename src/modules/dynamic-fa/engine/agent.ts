@@ -111,9 +111,18 @@ export function rollHiddenValues(
   };
 }
 
-/** The agent replies 2–6 hours after an offer is sent (random, recorded). */
-export const replyDelayHours = (seed: string, offerKey: string) =>
-  drawBetween(seed, `reply:${offerKey}`, 2, 6);
+/**
+ * The agent replies 2–6 hours after an offer is sent in the offseason, and
+ * 1–2 hours once the regular season has started (V6). Random, recorded.
+ */
+export const replyDelayHours = (
+  seed: string,
+  offerKey: string,
+  inSeason = false,
+) =>
+  inSeason
+    ? drawBetween(seed, `reply:${offerKey}`, 1, 2)
+    : drawBetween(seed, `reply:${offerKey}`, 2, 6);
 
 /**
  * A locked random order between teams tied on value and strength: each team

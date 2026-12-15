@@ -91,6 +91,9 @@ export class DfaDecisionsService {
       orderBy: { replyDueAt: 'asc' },
     });
     const touched = new Set<number>();
+    const tuning = due.length
+      ? (await this.market.agentSettings()).tuning
+      : null;
     for (const offer of due) {
       const p = offer.profile;
       if (!p || p.status !== DfaProfileStatus.onMarket) continue;
@@ -139,8 +142,22 @@ export class DfaDecisionsService {
         continue;
       }
 
+      // V6: the reply reads only what the owner can see (length, options,
+      // home team); motivation and team tier count when he decides.
+      const seen = this.offers.visible(
+        { profile: p, tuning: tuning! },
+        {
+          teamId: offer.teamId,
+          salaries: offer.salaries,
+          twoWay: offer.twoWay,
+          playerOption: offer.playerOption,
+          teamOption: offer.teamOption,
+          contractType: offer.contractType,
+          guaranteedAmounts: offer.guaranteedAmounts,
+        },
+      );
       const reply = replyToOffer({
-        value: offer.value,
+        value: seen.value,
         ask: p.ask,
         rangeLow: p.rangeLow,
         minimumTrack: p.minimumTrack,

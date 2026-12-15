@@ -600,6 +600,12 @@ export class DfaSigningService {
     const tradeable = opts.tradeBlockMonths
       ? addMonths(now, opts.tradeBlockMonths)
       : tradeableFrom(now, clock.newSigningTradeDate);
+    // Bird years count only with one team: a new team starts again at 0,
+    // re-signing with the team holding his rights keeps counting.
+    const before = await tx.leaguePlayer.findUnique({
+      where: { id: offer.leaguePlayerId },
+      select: { birdRightsTeamId: true },
+    });
     await tx.leaguePlayer.update({
       where: { id: offer.leaguePlayerId },
       data: {
@@ -609,6 +615,7 @@ export class DfaSigningService {
           ? RosterSlotType.twoWay
           : RosterSlotType.standard,
         birdRightsTeamId: teamId,
+        ...(before?.birdRightsTeamId === teamId ? {} : { birdYears: 0 }),
         tradeBlockedUntil: tradeable,
         tradeBlockReason: opts.tradeBlockMonths
           ? 'Matched restricted free agent: no trades for one year.'

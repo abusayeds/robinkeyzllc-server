@@ -147,6 +147,12 @@ export class DfaJobsService {
       const missing = await this.market.profileMissing(leagueId, market.id);
       for (const id of missing)
         await this.market.ensureProfile(leagueId, id, clock, now);
+      // V6: a birthdate import or a years-of-service edit reaches profiles
+      // already on the market (every 5 minutes; the commissioner's own edit
+      // is applied at once by the salary module).
+      if (now.getUTCMinutes() % 5 === 0) {
+        await this.market.syncFacts(market.id, now);
+      }
     }
 
     await this.playerOptions(clock, now);
@@ -448,7 +454,9 @@ export class DfaJobsService {
       select: { id: true },
     });
     for (const p of profiles) {
-      await this.market.reprice(p.id, t.adjustmentPct, true);
+      // V6: every free agent still unsigned when the regular season starts
+      // moves to the minimum track (his old ask and daily drops end).
+      await this.market.toMinimumTrack(p.id);
       const live = await this.prisma.dfaOffer.count({
         where: {
           profileId: p.id,
@@ -499,7 +507,7 @@ export class DfaJobsService {
     await this.notify.league(
       clock.leagueId,
       'In-season free agency',
-      'The regular season has started: every offer now starts a 24-hour decision clock, with one revision after a counter. No sign-and-trades.',
+      'The regular season has started: every unsigned free agent now asks for his minimum on a 1–2 year deal, and every offer starts a 24-hour decision clock. No sign-and-trades.',
     );
   }
 

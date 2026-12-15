@@ -3,6 +3,7 @@ import {
   optsOut,
   rollHiddenValues,
   isFranchiseIcon,
+  replyDelayHours,
 } from './agent';
 import {
   askingRange,
@@ -39,14 +40,17 @@ import {
 } from './salary';
 import {
   isHot,
+  lengthAdjustmentPct,
   offerValue,
   pickBest,
   teamStrengths,
   tierForPlace,
+  visibleOfferValue,
   type OfferForScoring,
   type PlayerForScoring,
 } from './scoring';
 import type { RankBand } from '../../rankings/rankings.rules';
+import { autoYearsOfService } from '../../nba/years-of-service';
 
 const TABLE: RankBand[] = [
   { fromRank: 1, toRank: 15, value: 'max' },
@@ -445,7 +449,25 @@ describe('§6 scoring', () => {
     ...o,
   });
 
-  it('spec example: Miami $15.7M, Denver $15.0M, Boston $16.7M signs', () => {
+  it('V6: 5% per year short ($30M × 4 years asked)', () => {
+    const wants4: PlayerForScoring = { ...player, yearsWanted: 4 };
+    // The salary that values at $30M on a shorter deal.
+    const needed = (years: number) =>
+      30 / (1 + lengthAdjustmentPct(years, 4, false) / 100);
+    expect(lengthAdjustmentPct(3, 4, false)).toBe(-5);
+    expect(needed(3)).toBeCloseTo(31.6, 1);
+    expect(needed(2)).toBeCloseTo(33.3, 1);
+    expect(needed(1)).toBeCloseTo(35.3, 1);
+    const v = offerValue(
+      offer({ salaries: Array(3).fill(31_600_000) }),
+      wants4,
+    );
+    expect(M(v.value)).toBeCloseTo(30, 1);
+  });
+
+  // The DFA spec example used −10% per year short; V6 makes it −5%, so
+  // Denver's 2-year offer is now worth $15.75M. Boston still signs.
+  it('spec example: Miami $15.7M, Denver $15.75M, Boston $16.7M signs', () => {
     const miami = offerValue(
       offer({ salaries: Array(3).fill(16_500_000), tier: 'rebuilding' }),
       player,
@@ -467,7 +489,7 @@ describe('§6 scoring', () => {
       player,
     );
     expect(M(miami.value)).toBeCloseTo(15.68, 1);
-    expect(M(denver.value)).toBe(15);
+    expect(M(denver.value)).toBeCloseTo(15.75, 2);
     expect(M(boston.value)).toBeCloseTo(16.68, 1);
     const best = pickBest(
       [
@@ -885,5 +907,100 @@ describe('§5 groups that no longer fit after a signing', () => {
         groupPriority: new Map(),
       }),
     ).toEqual([2]);
+  });
+});
+
+describe('V6 agent reply timing', () => {
+  it('2–6 hours in the offseason, 1–2 hours in season', () => {
+    for (let i = 0; i < 50; i += 1) {
+      const off = replyDelayHours('seed', `k${i}`);
+      const inn = replyDelayHours('seed', `k${i}`, true);
+      expect(off).toBeGreaterThanOrEqual(2);
+      expect(off).toBeLessThanOrEqual(6);
+      expect(inn).toBeGreaterThanOrEqual(1);
+      expect(inn).toBeLessThanOrEqual(2);
+    }
+  });
+});
+
+describe('V6 live range check uses only what the owner can see', () => {
+  const offer = {
+    salaries: [10_000_000, 10_000_000, 10_000_000],
+    twoWay: false,
+    hasPlayerOption: false,
+    hasTeamOptionOrPartial: false,
+    isHomeTeam: false,
+  };
+  const player = { yearsWanted: 4, wantsPlayerOption: true, isTop15: false };
+
+  it('ignores the hidden contender bonus and motivation', () => {
+    const seen = visibleOfferValue(offer, player);
+    // 1 year short: -5% only.
+    expect(seen.value).toBe(9_500_000);
+    const full = offerValue(
+      { ...offer, teamId: 1, tier: 'contender', burnedBridge: false },
+      { ...player, motivation: 'wantsToWin', yearsWithTeam: 0 },
+    );
+    // The decision itself still counts the +10% contender bonus.
+    expect(full.value).toBe(10_500_000);
+  });
+
+  it('counts the visible factors: option he wants and home team (+3%)', () => {
+    const seen = visibleOfferValue(
+      {
+        ...offer,
+        salaries: [10_000_000, 10_000_000, 10_000_000, 10_000_000],
+        hasPlayerOption: true,
+        isHomeTeam: true,
+      },
+      player,
+    );
+    // 4 years as wanted, +5% player option, +3% home team.
+    expect(seen.value).toBe(10_800_000);
+  });
+
+  it('never gives a Loyal player his hidden larger home bonus', () => {
+    const seen = visibleOfferValue({ ...offer, isHomeTeam: true }, player);
+    expect(seen.adjustments.find((a) => a.label === 'Home team')?.pct).toBe(3);
+  });
+});
+
+describe('V6 years of service worked out automatically', () => {
+  it('counts from the draft year', () => {
+    expect(
+      autoYearsOfService({
+        draftYear: 2019,
+        firstSeason: 2019,
+        currentSeason: 2026,
+      }),
+    ).toEqual({ years: 7, estimated: false });
+    // A rookie drafted this June has none yet.
+    expect(
+      autoYearsOfService({
+        draftYear: 2026,
+        firstSeason: null,
+        currentSeason: 2026,
+      }),
+    ).toEqual({ years: 0, estimated: false });
+  });
+
+  it('uses the first NBA season for an undrafted player, marked estimated', () => {
+    expect(
+      autoYearsOfService({
+        draftYear: null,
+        firstSeason: 2020,
+        currentSeason: 2026,
+      }),
+    ).toEqual({ years: 6, estimated: true });
+  });
+
+  it('leaves a player with no data alone', () => {
+    expect(
+      autoYearsOfService({
+        draftYear: null,
+        firstSeason: null,
+        currentSeason: 2026,
+      }),
+    ).toBeNull();
   });
 });

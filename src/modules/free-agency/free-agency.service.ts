@@ -1119,6 +1119,7 @@ export class FreeAgencyService {
             headshot: true,
             yearsOfService: true,
             yearsOfServiceEstimated: true,
+            yearsOfServiceOverride: true,
             nbaTeam: { select: { abbreviation: true } },
           },
         },
@@ -1184,6 +1185,7 @@ export class FreeAgencyService {
           nbaTeam: row.player.nbaTeam?.abbreviation ?? null,
           experience: row.player.yearsOfService,
           experienceIsEstimated: row.player.yearsOfServiceEstimated,
+          experienceIsOverride: row.player.yearsOfServiceOverride,
           birdYears: row.birdYears,
           birdRights: birdRightsOf(row.birdYears),
           // Rule 9.1 — who holds them. Falls back to the team still listed

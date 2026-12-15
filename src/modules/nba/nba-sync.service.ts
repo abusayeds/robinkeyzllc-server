@@ -4,6 +4,7 @@ import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { normalizePlayerName } from '../player/player.normalize';
 import { BalldontlieClient, BdlTeam } from './balldontlie.client';
+import { recalculateYearsOfService } from './years-of-service';
 
 /**
  * balldontlie sends a game's date as an ISO instant. A game belongs to the
@@ -541,35 +542,17 @@ export class NbaSyncService {
   }
 
   /**
-   * Years of service, counted off the career rows a career sync just wrote.
+   * Years of service for every player without a commissioner override.
    *
-   * Rule 10's minimum and maximum scales are read off this number, and until
-   * now nothing filled it: the column sat null and every card showed a dash
-   * for experience. A completed season with at least one game played is a
-   * year of service, so the current season is not counted — it is not over.
-   *
-   * A figure a commissioner typed in by hand is left alone. Only a null, or
-   * one still marked estimated, is written over.
+   * V6: from the year he was drafted, or for an undrafted player his first
+   * NBA season (see years-of-service.ts). Rule 10's minimum and maximum
+   * scales are read off this number. Run nightly and after a career sync, so
+   * it counts up by one each new season on its own.
    */
-  private async deriveYearsOfService(currentSeason: number) {
-    const counts = await this.prisma.playerSeasonAverage.groupBy({
-      by: ['playerId'],
-      where: { season: { lt: currentSeason }, gamesPlayed: { gt: 0 } },
-      _count: { _all: true },
-    });
-
-    for (const row of counts) {
-      await this.prisma.player.updateMany({
-        where: {
-          id: row.playerId,
-          OR: [{ yearsOfService: null }, { yearsOfServiceEstimated: true }],
-        },
-        data: {
-          yearsOfService: row._count._all,
-          yearsOfServiceEstimated: false,
-        },
-      });
-    }
+  async deriveYearsOfService(currentSeason?: number) {
+    const season = currentSeason ?? (await this.currentSeason());
+    if (season === null) return 0;
+    return recalculateYearsOfService(this.prisma, season);
   }
 
   async syncInjuries() {

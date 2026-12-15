@@ -121,6 +121,8 @@ export class NbaNightlyService {
       const season = await this.seasonForToday();
       if (season !== null) {
         await this.syncService.syncSeasonAverages(season);
+        // V6: years of service from the draft year, counting up each season.
+        await this.syncService.deriveYearsOfService(season);
       }
 
       // Before settling: an injury does not affect a result, but the

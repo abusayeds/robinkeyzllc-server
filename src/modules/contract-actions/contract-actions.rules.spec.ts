@@ -57,6 +57,7 @@ const player = (over: Partial<PlayerView> = {}): PlayerView => ({
   contract: contract(),
   hasExtension: false,
   hasCapHold: false,
+  onTradeBlock: false,
   draftSlot: null,
   offerSheet: null,
   signedOfferSheet: false,
@@ -454,7 +455,19 @@ describe('menu', () => {
       qoAmount: null,
       holdAmount: null,
     }).map((a) => a.key);
-    expect(keys).toEqual(['waive', 'trade', 'extension']);
+    expect(keys).toEqual(['waive', 'trade', 'tradeBlock', 'extension']);
+  });
+  it('greys out Add to Trade Block for a player already listed', () => {
+    const p = player({
+      onTradeBlock: true,
+      contract: contract({ endSeasonStartYear: Y }),
+    });
+    const block = menuFor(p, team, Y, dates, on('2026-12-08'), {
+      qoAmount: null,
+      holdAmount: null,
+    }).find((a) => a.key === 'tradeBlock');
+    expect(block?.state).toBe('disabled');
+    expect(block?.reason).toBe('Already on the trade block.');
   });
   it('is empty for a waived player', () => {
     expect(

@@ -20,6 +20,7 @@ import type { ActionState } from '../dpe/dpe.rules';
 export type ActionKey =
   | 'waive'
   | 'trade'
+  | 'tradeBlock'
   | 'extension'
   | 'teamOption'
   | 'qualifyingOffer'
@@ -34,6 +35,7 @@ export type ActionKey =
 export const ACTION_ORDER: ActionKey[] = [
   'waive',
   'trade',
+  'tradeBlock',
   'extension',
   'teamOption',
   'qualifyingOffer',
@@ -94,6 +96,8 @@ export type PlayerView = {
   hasExtension: boolean;
   /** This team carries a cap hold for him this league year. */
   hasCapHold: boolean;
+  /** Already listed on the league's trade block. */
+  onTradeBlock: boolean;
   /** Drafted by this team and not signed yet. */
   draftSlot: { round: number; pick: number; seasonStartYear: number } | null;
   /** An offer sheet he signed with another team, waiting on this one. */
@@ -196,6 +200,23 @@ export function tradeAction(
   }
 
   return shown('trade', 'Trade');
+}
+
+// ---------------------------------------------------- Add to Trade Block
+/**
+ * V6 (client notes page 40) — back in the menu. Any player under contract
+ * can be listed; one already listed says so instead.
+ */
+export function tradeBlockAction(p: PlayerView): MenuAction | null {
+  if (!underContract(p)) return null;
+  if (p.onTradeBlock) {
+    return disabled(
+      'tradeBlock',
+      'Add to Trade Block',
+      'Already on the trade block.',
+    );
+  }
+  return shown('tradeBlock', 'Add to Trade Block');
 }
 
 // ------------------------------------------------------ 3.4 Offer Extension
@@ -511,6 +532,7 @@ export function menuFor(
   const all: (MenuAction | null)[] = [
     waiveAction(p),
     tradeAction(p, year, dates, now),
+    tradeBlockAction(p),
     extensionAction(p, year, dates, now),
     teamOptionAction(p, dates, now),
     qualifyingOfferAction(p, year, dates, now, extra.qoAmount),

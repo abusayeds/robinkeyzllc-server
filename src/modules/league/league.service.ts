@@ -356,6 +356,12 @@ export class LeagueService {
       data,
     });
 
+    // V6 (client notes page 39) — cap holds calculate automatically: a new
+    // cap for this league works its calculated holds out again.
+    if (salaryCap !== undefined) {
+      await this.capHolds.recalculate(leagueId);
+    }
+
     return this.toSettingsPayload(
       settings,
       await this.seasonStartYearOf(leagueId),

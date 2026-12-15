@@ -99,8 +99,17 @@ export class SalaryController {
     @Res() res: Response,
     @Param('leagueId', ParseIntPipe) leagueId: number,
     @Param('teamId', ParseIntPipe) teamId: number,
+    @Query('seasons') seasons?: string,
   ) {
-    const data = await this.salaryService.outlook(leagueId, teamId);
+    // V6 (client notes page 39) — the Contracts page always asks for 7
+    // seasons, whatever the pick-trading window; the Payroll Simulator asks
+    // for none and gets the window.
+    const span = Number(seasons);
+    const data = await this.salaryService.outlook(
+      leagueId,
+      teamId,
+      Number.isInteger(span) && span >= 1 && span <= 10 ? span : undefined,
+    );
 
     sendResponse(res, {
       statusCode: HttpStatus.OK,

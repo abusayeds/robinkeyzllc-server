@@ -5,14 +5,13 @@ import {
   HttpStatus,
   Param,
   ParseIntPipe,
-  Post,
   Put,
   Res,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import { Auth } from '../../common/decorators/auth.decorator';
 import { LeagueAuth } from '../../common/decorators/league-auth.decorator';
-import { leagueRole, role } from '../../utils/role';
+import { role } from '../../utils/role';
 import { parseSeasonLabel } from '../../utils/season';
 import { sendResponse } from '../../utils/sendResponse';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -30,6 +29,7 @@ import { CapHoldService } from './cap-hold.service';
 export class CapController {
   constructor(
     private readonly capService: CapService,
+    private readonly capHoldService: CapHoldService,
     private readonly prisma: PrismaService,
   ) {}
 
@@ -72,6 +72,10 @@ export class CapController {
       create: { seasonStartYear, ...payload },
       update: payload,
     });
+
+    // V6 (client notes page 39) — cap holds are read against the cap, so
+    // every league's calculated holds for this season follow the new figures.
+    await this.capHoldService.recalculateSeasonEverywhere(seasonStartYear);
 
     sendResponse(res, {
       statusCode: HttpStatus.OK,
@@ -220,31 +224,6 @@ export class LeagueCapController {
           percents: hold.percents,
         },
       },
-    });
-  }
-
-  /**
-   * V6 — works every calculated cap hold for this league year out again, for
-   * a commissioner who has corrected a salary or a player's Bird years.
-   * Holds typed on the import are kept as they are.
-   */
-  @Post('holds/recalculate')
-  @LeagueAuth(leagueRole.commissioner, leagueRole.coCommissioner)
-  async recalculateHolds(
-    @Res() res: Response,
-    @Param('leagueId', ParseIntPipe) leagueId: number,
-  ) {
-    const seasonStartYear = await this.seasonOf(leagueId);
-    const data = await this.capHoldService.recalculate(
-      leagueId,
-      seasonStartYear,
-    );
-
-    sendResponse(res, {
-      statusCode: HttpStatus.OK,
-      success: true,
-      message: `${data.updated} cap hold(s) recalculated`,
-      data,
     });
   }
 

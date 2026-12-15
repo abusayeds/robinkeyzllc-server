@@ -255,7 +255,7 @@ export class RosterService {
     // the league's own when it uses custom numbers. LeagueSettings.salaryCap
     // is the pre-Article-2 column and is 0 on every league, which is what left
     // this card showing a dash.
-    const [effective, rows, dead, holds] = await Promise.all([
+    const [effective, rows, dead, holds, laterHolds] = await Promise.all([
       this.capService.forLeague(leagueId, seasonStartYear),
       this.prisma.leaguePlayer.findMany({
         where: { leagueId, teamId },
@@ -292,6 +292,19 @@ export class RosterService {
             },
           },
         },
+      }),
+      // V6 (client notes page 39) — a hold sits in his row in every season
+      // the team holds his rights without a contract, not only this one.
+      this.prisma.capHold.findMany({
+        where: { leagueId, teamId, seasonStartYear: { gt: seasonStartYear } },
+        select: {
+          leaguePlayerId: true,
+          seasonStartYear: true,
+          amount: true,
+          basis: true,
+          isQualifyingOffer: true,
+        },
+        orderBy: { seasonStartYear: 'asc' },
       }),
     ]);
 
@@ -365,6 +378,17 @@ export class RosterService {
         reSignCeiling: row.reSignCeiling,
         birdYears: row.leaguePlayer.birdYears,
       })),
+      // Every season's holds, this one included, for the contracts grid.
+      capHoldCells: [
+        ...holds.map((row) => ({
+          leaguePlayerId: row.leaguePlayer.id,
+          seasonStartYear,
+          amount: row.amount,
+          basis: row.basis,
+          isQualifyingOffer: row.isQualifyingOffer,
+        })),
+        ...laterHolds,
+      ],
       players,
     };
   }

@@ -393,6 +393,24 @@ export class CapHoldService {
   }
 
   /**
+   * V6 (client notes page 39) — cap holds calculate automatically. When the
+   * Super Admin changes a league year's figures, every league holding cap
+   * holds for that season has them worked out again.
+   */
+  async recalculateSeasonEverywhere(seasonStartYear: number) {
+    const leagues = await this.prisma.capHold.findMany({
+      where: { seasonStartYear },
+      select: { leagueId: true },
+      distinct: ['leagueId'],
+    });
+    let updated = 0;
+    for (const { leagueId } of leagues) {
+      updated += (await this.recalculate(leagueId, seasonStartYear)).updated;
+    }
+    return { updated };
+  }
+
+  /**
    * Renouncing a player (client notes V6 page 3): the hold comes off at once
    * and the team loses his Bird rights, so re-signing him takes cap room or
    * an exception. The Renounce Rights action on the Contracts page (Part 3)

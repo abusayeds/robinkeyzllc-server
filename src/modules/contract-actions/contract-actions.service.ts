@@ -172,7 +172,7 @@ export class ContractActionsService {
     });
 
     const ids = rows.map((r) => r.id);
-    const [holds, slots, sheets] = await Promise.all([
+    const [holds, slots, sheets, listed] = await Promise.all([
       this.prisma.capHold.findMany({
         where: {
           leagueId,
@@ -208,8 +208,13 @@ export class ContractActionsService {
           matchDeadline: true,
         },
       }),
+      this.prisma.tradeBlockEntry.findMany({
+        where: { leagueId, leaguePlayerId: { in: ids } },
+        select: { leaguePlayerId: true },
+      }),
     ]);
 
+    const onBlock = new Set(listed.map((row) => row.leaguePlayerId));
     const holdBy = new Map(holds.map((h) => [h.leaguePlayerId, h.amount]));
     const slotBy = new Map(slots.map((s) => [s.playerId, s]));
 
@@ -258,6 +263,7 @@ export class ContractActionsService {
           !!covering &&
           own.some((c) => c.startSeasonStartYear > covering.endSeasonStartYear),
         hasCapHold: holdBy.has(r.id),
+        onTradeBlock: onBlock.has(r.id),
         // An unsigned pick: drafted by this team and no contract since.
         draftSlot:
           slot && r.status === LeaguePlayerStatus.rightsHeld && own.length === 0

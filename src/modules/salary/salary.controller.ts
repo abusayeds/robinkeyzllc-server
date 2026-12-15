@@ -74,6 +74,23 @@ export class SalaryController {
     });
   }
 
+  // V6: the dashboard's League finances card. Every member sees it.
+  @Get('finances')
+  @LeagueAuth()
+  async finances(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+  ) {
+    const data = await this.salaryService.finances(leagueId);
+
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: 'League finances retrieved successfully',
+      data,
+    });
+  }
+
   // Declared before the ':teamId' style routes would be, and before anything
   // that could read "outlook" as an id.
   @Get('outlook/:teamId')

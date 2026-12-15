@@ -651,6 +651,33 @@ export class SalaryService {
   }
 
   /**
+   * V6 (Team owner dashboard, League finances card): every team's payroll,
+   * cap room and tier, with the league's four lines. The same figures as the
+   * salary overview, without the contract rows.
+   */
+  async finances(leagueId: number) {
+    const overview = await this.overview(leagueId);
+    const { salaryCap, luxuryTax, firstApron, secondApron } = overview.cap;
+    return {
+      seasonStartYear: overview.seasonStartYear,
+      lines: { salaryCap, luxuryTax, firstApron, secondApron },
+      teams: overview.teams.map((team) => ({
+        id: team.id,
+        name: team.name,
+        abbr: team.abbr,
+        color: team.color,
+        logo: team.logo,
+        // What the tax and the aprons read: everything but the cap holds.
+        payroll: team.taxSalary,
+        // What the cap reads: cap holds included.
+        capSalary: team.totalCommitted,
+        capSpace: team.capSpace,
+        tier: team.tier,
+      })),
+    };
+  }
+
+  /**
    * A team's committed money season by season.
    *
    * Dead money and cap holds run into future seasons just as contracts do, so

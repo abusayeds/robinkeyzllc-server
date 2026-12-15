@@ -273,6 +273,12 @@ enum SyncJob {
   seasonAverages
   // The same endpoint walked back season by season, for a career table.
   careerAverages
+  // V6: Avora's nightly ranking run, the season lock, the yearly category
+  // weights and the one-time launch backfill.
+  rankings
+  rankingLock
+  rankingWeights
+  rankingBackfill
 }
 
 enum SyncStatus {

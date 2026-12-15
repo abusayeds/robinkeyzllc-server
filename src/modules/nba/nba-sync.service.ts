@@ -524,6 +524,10 @@ export class NbaSyncService {
           fgPct: asPercent(stats.fg_pct),
           ftPct: asPercent(stats.ft_pct),
           fg3Pct: stats.fg3_pct === null ? null : asPercent(stats.fg3_pct),
+          fgm: stats.fgm ?? null,
+          fga: stats.fga ?? null,
+          ftm: stats.ftm ?? null,
+          fta: stats.fta ?? null,
           // The only age the feed gives on any tier. A birthdate is still the
           // better answer because it stays right all season; this is what a
           // card shows until one has been imported.

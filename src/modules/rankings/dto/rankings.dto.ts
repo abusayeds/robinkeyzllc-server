@@ -1,8 +1,11 @@
 import { Transform, Type } from 'class-transformer';
+import type { SeasonBlendPreset } from '@prisma/client';
 import {
   Allow,
   IsArray,
   IsBoolean,
+  IsIn,
+  IsInt,
   IsNumber,
   IsOptional,
   IsString,
@@ -71,4 +74,104 @@ export class UpdateAgentSettingsDto {
   @IsOptional()
   @Allow()
   tuning?: Record<string, unknown>;
+}
+
+// ------------------------------------------------------------------
+// V6 Phase 1: Avora rankings.
+// ------------------------------------------------------------------
+
+export class AvoraListQueryDto {
+  @IsOptional()
+  @IsString()
+  search?: string;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(500)
+  limit?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  offset?: number;
+}
+
+export class AvoraPlayerQueryDto {
+  @IsOptional()
+  @IsIn(['nbaStyle', 'balanced', 'conservative'])
+  preset?: 'nbaStyle' | 'balanced' | 'conservative';
+}
+
+export class PayCurveQueryDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(2)
+  @Max(60)
+  teams!: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  cap?: number;
+}
+
+export class PayAnchorDto {
+  @Type(() => Number)
+  @IsNumber()
+  perTeam!: number;
+
+  @Type(() => Number)
+  @IsNumber()
+  pct!: number;
+}
+
+export class UpdateRankingSettingsDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  poolSize?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  poolPasses?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsNumber()
+  categoryCap?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  gameCutoff?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  noPriorGameCutoff?: number;
+
+  @IsOptional()
+  @IsArray()
+  @ValidateNested({ each: true })
+  @Type(() => PayAnchorDto)
+  payCurve?: PayAnchorDto[];
+
+  @IsOptional()
+  @IsArray()
+  @IsIn(['nbaStyle', 'balanced', 'conservative'], { each: true })
+  enabledBlendPresets?: SeasonBlendPreset[];
+}
+
+export class SeasonQueryDto {
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1990)
+  @Max(2100)
+  season?: number;
 }

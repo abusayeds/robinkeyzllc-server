@@ -33,5 +33,6 @@ model User {
   waiverClaimsMade      WaiverClaim[]             @relation("waiverClaimsMade")
   rankingImports        RankingImport[]           @relation("rankingImports")
   agentSettingsUpdated  PlayerAgentSettings[]     @relation("playerAgentSettingsUpdated")
+  rankingSettingsUpdated RankingSettings[]        @relation("rankingSettingsUpdated")
   pushSubscriptions     PushSubscription[]
 }

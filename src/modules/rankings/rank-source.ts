@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service';
 import { importLabel, pickImport } from './rankings.rules';
+import { AvoraRankingsService } from './avora-rankings.service';
 
 /**
  * The ranks in force for a league year.
@@ -56,5 +57,27 @@ export class CsvRankSource extends RankSource {
     }
 
     return { sourceRef: `csv:${chosen.id}`, label: importLabel(chosen), ranks };
+  }
+}
+
+/**
+ * V6 Phase 1: Avora's own rankings. Contract Ranks from the newest nightly
+ * run in season, or the last locked season in the offseason. Until the
+ * first run has happened it falls back to the Super Admin's CSV imports, so
+ * nothing changes for a deployment that has not ranked yet.
+ */
+@Injectable()
+export class AvoraRankSource extends RankSource {
+  constructor(
+    private readonly avora: AvoraRankingsService,
+    private readonly csv: CsvRankSource,
+  ) {
+    super();
+  }
+
+  async ranksFor(seasonStartYear: number): Promise<RankSet | null> {
+    const avora = await this.avora.contractRanks();
+    if (avora && avora.ranks.size > 0) return avora;
+    return this.csv.ranksFor(seasonStartYear);
   }
 }

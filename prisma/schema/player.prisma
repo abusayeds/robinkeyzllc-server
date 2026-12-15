@@ -103,6 +103,8 @@ model Player {
   contractRefs             PlayerContractReference[]
   injury                   PlayerInjury?
   rankings                 PlayerRanking[]
+  avoraNightlyScores       PlayerScoreNightly[]
+  avoraSeasonScores        PlayerSeasonScore[]
   leagueContractReferences LeagueContractReference[]
 
   @@index([nameNormalized])

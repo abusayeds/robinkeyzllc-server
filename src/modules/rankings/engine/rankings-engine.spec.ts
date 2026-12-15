@@ -1,0 +1,284 @@
+import { SeasonLine, STARTING_WEIGHTS } from './categories';
+import { scoreSeason } from './score';
+import { contractRankFor, lockedValues } from './contract';
+import { blendScores, blendSeasons } from './blend';
+import {
+  anchorPosition,
+  DEFAULT_PAY_CURVE,
+  payCurvePct,
+  payCurveProblems,
+  placeAnchors,
+} from './pay-curve';
+import { gScoreWeights, weekStart, WeekTotals } from './weights';
+
+const line = (id: number, over: Partial<SeasonLine> = {}): SeasonLine => ({
+  bdlPlayerId: id,
+  gp: 20,
+  pts: 15,
+  reb: 5,
+  ast: 3,
+  stl: 1,
+  blk: 0.5,
+  fg3m: 1.5,
+  to: 2,
+  fgm: 6,
+  fga: 13,
+  ftm: 2,
+  fta: 2.5,
+  ...over,
+});
+
+const opts = { poolSize: 300, passes: 3, cap: 3 };
+
+describe('V6 rankings: score', () => {
+  it('an average player scores about zero and a better one ranks first', () => {
+    const lines = [
+      line(1),
+      line(2),
+      line(3, { pts: 30, reb: 10, ast: 8 }),
+      line(4, { pts: 5, reb: 2, ast: 1 }),
+    ];
+    const out = scoreSeason(lines, STARTING_WEIGHTS, opts);
+    expect(out[0].bdlPlayerId).toBe(3);
+    expect(out[0].rank).toBe(1);
+    expect(out[out.length - 1].bdlPlayerId).toBe(4);
+  });
+
+  it('turnovers count in reverse', () => {
+    const lines = [line(1, { to: 1 }), line(2, { to: 2 }), line(3, { to: 3 })];
+    const out = scoreSeason(lines, STARTING_WEIGHTS, opts);
+    const z = new Map(out.map((p) => [p.bdlPlayerId, p.z.to]));
+    expect(z.get(1)!).toBeGreaterThan(0);
+    expect(z.get(3)!).toBeLessThan(0);
+  });
+
+  it('FG% counts by volume: the same % on more attempts is worth more', () => {
+    const lines = [
+      line(1, { fgm: 12, fga: 20 }), // 60% on 20
+      line(2, { fgm: 3, fga: 5 }), // 60% on 5
+      line(3, { fgm: 4, fga: 10 }),
+      line(4, { fgm: 5, fga: 12 }),
+    ];
+    const out = scoreSeason(lines, STARTING_WEIGHTS, opts);
+    const z = new Map(out.map((p) => [p.bdlPlayerId, p.z.fgPct]));
+    expect(z.get(1)!).toBeGreaterThan(z.get(2)!);
+    expect(z.get(2)!).toBeGreaterThan(0);
+  });
+
+  it('each category score is capped at +/- 3', () => {
+    const lines = [
+      ...Array.from({ length: 20 }, (_, i) => line(i + 1)),
+      line(99, { blk: 50 }),
+    ];
+    const out = scoreSeason(lines, STARTING_WEIGHTS, opts);
+    const star = out.find((p) => p.bdlPlayerId === 99)!;
+    expect(star.z.blk).toBe(3);
+  });
+
+  it('players who have not played are left out', () => {
+    const out = scoreSeason(
+      [line(1), line(2, { gp: 0 })],
+      STARTING_WEIGHTS,
+      opts,
+    );
+    expect(out.map((p) => p.bdlPlayerId)).toEqual([1]);
+  });
+
+  it('the pool is re-drawn from the top players', () => {
+    // 10 good players and 30 poor ones: with a pool of 10 the good players
+    // are measured against each other, so the best of them is no longer
+    // miles above "average".
+    const good = Array.from({ length: 10 }, (_, i) =>
+      line(i + 1, { pts: 20 + i, reb: 8, ast: 5 }),
+    );
+    const poor = Array.from({ length: 30 }, (_, i) =>
+      line(100 + i, { pts: 3, reb: 1, ast: 0.5 }),
+    );
+    const all = scoreSeason([...good, ...poor], STARTING_WEIGHTS, {
+      ...opts,
+      poolSize: 40,
+    });
+    const top10 = scoreSeason([...good, ...poor], STARTING_WEIGHTS, {
+      ...opts,
+      poolSize: 10,
+    });
+    const best = (list: typeof all) =>
+      list.find((p) => p.bdlPlayerId === 10)!.score;
+    expect(best(top10)).toBeLessThan(best(all));
+    expect(top10[0].bdlPlayerId).toBe(10);
+  });
+});
+
+describe('V6 rankings: Contract Rank', () => {
+  const cut = { gameCutoff: 15, noPriorGameCutoff: 10 };
+  const prior = { season: 2025, rank: 40, score: 3.2 };
+
+  it('15+ games uses his Live Rank', () => {
+    expect(contractRankFor({ gp: 15, rank: 12, score: 5 }, prior, cut)).toEqual(
+      { source: 'live', rank: 12, score: 5, fromSeason: null },
+    );
+  });
+  it('under 15 games with a locked rank uses last season', () => {
+    expect(contractRankFor({ gp: 14, rank: 3, score: 9 }, prior, cut)).toEqual({
+      source: 'priorLocked',
+      rank: 40,
+      score: 3.2,
+      fromSeason: 2025,
+    });
+  });
+  it('no prior season and 10-14 games uses his Live Rank', () => {
+    expect(
+      contractRankFor({ gp: 10, rank: 80, score: 1 }, null, cut).source,
+    ).toBe('live');
+  });
+  it('no prior season and under 10 games is unranked', () => {
+    expect(contractRankFor({ gp: 9, rank: 80, score: 1 }, null, cut)).toEqual({
+      source: 'unranked',
+      rank: null,
+      score: null,
+      fromSeason: null,
+    });
+  });
+  it('a player who has not played yet keeps his locked rank', () => {
+    expect(
+      contractRankFor({ gp: 0, rank: null, score: null }, prior, cut).rank,
+    ).toBe(40);
+  });
+  it('the season lock carries forward under 15 games', () => {
+    expect(lockedValues({ gp: 8, rank: 5, score: 7 }, prior, cut)).toEqual({
+      contractRank: 40,
+      contractScore: 3.2,
+      contractSource: 'priorLocked',
+      carriedFromSeason: 2025,
+    });
+  });
+});
+
+describe('V6 rankings: season blend', () => {
+  const s = (season: number, score: number) => ({ season, score });
+
+  it('three seasons blend 70/20/10', () => {
+    const out = blendScores([s(2024, 1), s(2026, 10), s(2025, 5)], 'nbaStyle');
+    expect(out!.score).toBeCloseTo(7 + 1 + 0.1);
+  });
+  it('two seasons blend 78/22', () => {
+    expect(
+      blendScores([s(2026, 10), s(2025, 0)], 'nbaStyle')!.score,
+    ).toBeCloseTo(7.8);
+    expect(
+      blendScores([s(2026, 10), s(2025, 0)], 'conservative')!.score,
+    ).toBeCloseTo(6.25);
+  });
+  it('one season stands alone; none is null', () => {
+    expect(blendScores([s(2026, 4)], 'balanced')!.score).toBe(4);
+    expect(blendScores([], 'nbaStyle')).toBeNull();
+  });
+  it('before 15 games the current season is left out', () => {
+    const locked = [s(2025, 5), s(2024, 4), s(2023, 3), s(2022, 2)];
+    expect(
+      blendSeasons({
+        currentSeason: 2026,
+        liveCounts: false,
+        liveScore: 9,
+        locked,
+      }).map((x) => x.season),
+    ).toEqual([2025, 2024, 2023]);
+    expect(
+      blendSeasons({
+        currentSeason: 2026,
+        liveCounts: true,
+        liveScore: 9,
+        locked,
+      }),
+    ).toEqual([s(2026, 9), s(2025, 5), s(2024, 4)]);
+  });
+});
+
+describe('V6 rankings: pay curve', () => {
+  it('anchor positions match the PDF for 30 and 12 teams', () => {
+    const at = (teams: number) =>
+      DEFAULT_PAY_CURVE.map((a) => anchorPosition(a.perTeam, teams));
+    expect(at(30)).toEqual([15, 25, 45, 65, 100, 150, 213, 300]);
+    expect(at(12)).toEqual([6, 10, 18, 26, 40, 60, 85, 120]);
+  });
+
+  it('PDF example: halfway between #45 and #65 gives 20% (about $33.0M)', () => {
+    // 400 scores, the best first: player at position p scores 400 - p.
+    const scores = Array.from({ length: 400 }, (_, i) => 400 - (i + 1));
+    const placed = placeAnchors(DEFAULT_PAY_CURVE, scores, 30);
+    const at45 = 400 - 45;
+    const at65 = 400 - 65;
+    const pct = payCurvePct((at45 + at65) / 2, placed);
+    expect(pct).toBeCloseTo(20);
+    expect(Math.round((164_961_000 * pct) / 100 / 100_000) / 10).toBe(33.0);
+  });
+
+  it('above the top anchor 35%, below the last 2.5%', () => {
+    const scores = Array.from({ length: 400 }, (_, i) => 400 - i);
+    const placed = placeAnchors(DEFAULT_PAY_CURVE, scores, 30);
+    expect(payCurvePct(10_000, placed)).toBe(35);
+    expect(payCurvePct(-10_000, placed)).toBe(2.5);
+  });
+
+  it('rejects a curve whose share rises with position', () => {
+    expect(
+      payCurveProblems([
+        { perTeam: 1, pct: 10 },
+        { perTeam: 2, pct: 20 },
+      ]),
+    ).toContain('Share of cap must fall as players per team rises.');
+    expect(payCurveProblems(DEFAULT_PAY_CURVE)).toEqual([]);
+  });
+});
+
+describe('V6 rankings: yearly weights', () => {
+  it('weeks run Monday to Sunday', () => {
+    expect(weekStart(new Date('2026-12-14T00:00:00Z'))).toBe('2026-12-14'); // Mon
+    expect(weekStart(new Date('2026-12-20T00:00:00Z'))).toBe('2026-12-14'); // Sun
+  });
+
+  it('a streaky category weighs less and the nine average 1', () => {
+    const week = (over: Partial<WeekTotals>): WeekTotals => ({
+      pts: 60,
+      reb: 20,
+      ast: 10,
+      stl: 3,
+      blk: 2,
+      fg3m: 5,
+      to: 6,
+      fgm: 24,
+      fga: 50,
+      ftm: 8,
+      fta: 10,
+      ...over,
+    });
+    const weeks = new Map<number, WeekTotals[]>();
+    for (let p = 0; p < 20; p += 1) {
+      // Players differ steadily in points and rebounds; rebounds also swing
+      // wildly from week to week.
+      weeks.set(
+        p,
+        Array.from({ length: 10 }, (_, w) =>
+          week({
+            pts: 40 + p * 4 + (w % 2),
+            reb: 10 + p * 2 + (w % 2 ? 30 : -30),
+            ast: 10 + (p % 3),
+            stl: 3 + (p % 2),
+            blk: 2 + (p % 4),
+            fg3m: 5 + (p % 5),
+            to: 6 + (p % 3),
+            fgm: 20 + (p % 7),
+          }),
+        ),
+      );
+    }
+    const w = gScoreWeights(weeks)!;
+    expect(w.reb).toBeLessThan(w.pts);
+    const mean = Object.values(w).reduce((a, b) => a + b, 0) / 9;
+    expect(mean).toBeCloseTo(1, 2);
+  });
+
+  it('too little data keeps the weights it has', () => {
+    expect(gScoreWeights(new Map())).toBeNull();
+  });
+});

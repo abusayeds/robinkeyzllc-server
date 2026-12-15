@@ -139,6 +139,14 @@ model PlayerSeasonAverage {
   ftPct  Float
   fg3Pct Float?
 
+  // V6 rankings: per-game makes and attempts. FG% and FT% are scored by
+  // volume, which a percentage alone cannot give. Null on rows fetched
+  // before these columns existed.
+  fgm Float?
+  fga Float?
+  ftm Float?
+  fta Float?
+
   // His age that season, as the feed reports it. balldontlie carries no
   // birthdate on any tier, so before this the age on a card was blank unless
   // a super admin had imported one. A birthdate is still the better answer —

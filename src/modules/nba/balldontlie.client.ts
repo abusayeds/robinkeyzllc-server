@@ -107,7 +107,7 @@ export type BdlBoxScore = {
  * rather than the "32:14" a box score uses.
  */
 export type BdlSeasonAverage = {
-  player: { id: number };
+  player: { id: number; first_name?: string; last_name?: string };
   season: number;
   season_type: string;
   stats: {
@@ -123,6 +123,11 @@ export type BdlSeasonAverage = {
     fg_pct: number | null;
     ft_pct: number | null;
     fg3_pct: number | null;
+    /** Per-game makes and attempts: V6 rankings score FG% and FT% by volume. */
+    fgm: number | null;
+    fga: number | null;
+    ftm: number | null;
+    fta: number | null;
     /** His age that season. The only place the feed gives one on any tier. */
     age: number | null;
   };

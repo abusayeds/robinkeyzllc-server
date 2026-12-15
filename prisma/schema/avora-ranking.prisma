@@ -1,0 +1,155 @@
+// V6 Phase 1: Avora's own player rankings (PDF pages 1-7, 42-43).
+//
+// Global, like `Player` and the NBA stats: one nightly run serves every
+// league. Players are keyed by balldontlie's id because the pool is every
+// NBA player who has played, including some this deployment has no Player
+// row for; `playerId` is filled in where one exists.
+
+// How the season blend weights a player's last three seasons. Stored per
+// league; NBA-style is the default and the only one commissioners see.
+enum SeasonBlendPreset {
+  nbaStyle
+  balanced
+  conservative
+}
+
+// Where a player's Contract Rank came from (PDF page 5).
+enum ContractRankSource {
+  // 15+ games this season, or 10-14 games with no prior season.
+  live
+  // Under 15 games: last season's locked rank and score.
+  priorLocked
+  // Under 10 games and no prior season: valued at his minimum.
+  unranked
+}
+
+// The Super Admin's settings for the ranking (PDF page 43): not hard-coded.
+// One row, global.
+model RankingSettings {
+  id Int @id @default(1)
+
+  // Players in the comparison pool, and how many passes to settle it.
+  poolSize   Int @default(300)
+  poolPasses Int @default(3)
+  // Each category score is limited to +/- this.
+  categoryCap Float @default(3)
+  // Games played for a current-season Contract Rank.
+  gameCutoff        Int @default(15)
+  // With no prior season, Live Rank counts from this many games.
+  noPriorGameCutoff Int @default(10)
+
+  // Pay curve anchors: [{ perTeam, pct }], highest share first. See
+  // rankings/engine/pay-curve.ts for the starting values.
+  payCurve Json
+
+  // Blend presets the Super Admin has made available to commissioners.
+  // NBA-style is always available.
+  enabledBlendPresets SeasonBlendPreset[] @default([nbaStyle])
+
+  updatedById Int?
+  updatedAt   DateTime @updatedAt
+
+  updatedBy User? @relation("rankingSettingsUpdated", fields: [updatedById], references: [id], onDelete: SetNull)
+}
+
+// The nine category weights used for one season (PDF page 3-4). Missing
+// season = the starting weights.
+model CategoryWeights {
+  // The NBA season's starting year: 2026 means 2026-27.
+  season Int @id
+
+  // { pts, reb, ast, stl, blk, fg3m, to, fgPct, ftPct }
+  weights Json
+  // "starting" or "computed" (from the season before's game logs).
+  source  String @default("starting")
+  // The season whose game logs produced them, when computed.
+  fromSeason Int?
+
+  createdAt DateTime @default(now())
+}
+
+// One player's score on one night (PDF page 42): nine category scores, the
+// total, Live Rank, games played and his Contract Rank.
+model PlayerScoreNightly {
+  id Int @id @default(autoincrement())
+
+  // The night the run describes (Eastern date), and the NBA season.
+  runDate DateTime @db.Date
+  season  Int
+
+  bdlPlayerId Int
+  playerId    Int?
+
+  // Games played this season. Zero for a player who has not played yet but
+  // carries a locked rank from last season.
+  gamesPlayed Int
+
+  // Category scores (z), capped, before weighting. Null with the total and
+  // Live Rank when he has not played this season.
+  zPts   Float?
+  zReb   Float?
+  zAst   Float?
+  zStl   Float?
+  zBlk   Float?
+  zFg3m  Float?
+  zTo    Float?
+  zFgPct Float?
+  zFtPct Float?
+  score  Float?
+  liveRank Int?
+
+  contractRank   Int?
+  contractScore  Float?
+  contractSource ContractRankSource
+
+  createdAt DateTime @default(now())
+
+  player Player? @relation(fields: [playerId], references: [id], onDelete: SetNull)
+
+  @@unique([runDate, bdlPlayerId])
+  @@index([season, runDate])
+  @@index([playerId, runDate])
+}
+
+// A season's locked values (PDF page 5): saved on the last day of the
+// regular season, or by the launch backfill for the two seasons before.
+model PlayerSeasonScore {
+  id Int @id @default(autoincrement())
+
+  season      Int
+  bdlPlayerId Int
+  playerId    Int?
+
+  gamesPlayed Int
+
+  // His own score and rank that season; null when he did not play.
+  score    Float?
+  liveRank Int?
+
+  zPts   Float?
+  zReb   Float?
+  zAst   Float?
+  zStl   Float?
+  zBlk   Float?
+  zFg3m  Float?
+  zTo    Float?
+  zFgPct Float?
+  zFtPct Float?
+
+  // The locked Contract Rank and the score behind it. Under 15 games they
+  // carry forward his previous locked values, and `carriedFromSeason` says
+  // from when. Null rank = unranked.
+  contractRank      Int?
+  contractScore     Float?
+  contractSource    ContractRankSource
+  carriedFromSeason Int?
+
+  // "lock" or "backfill".
+  origin   String   @default("lock")
+  lockedAt DateTime @default(now())
+
+  player Player? @relation(fields: [playerId], references: [id], onDelete: SetNull)
+
+  @@unique([season, bdlPlayerId])
+  @@index([playerId, season])
+}

@@ -108,6 +108,7 @@ export class NewsPublisher {
         detail: headline,
         leagueId,
         link: `/league/news/news-${itemId}`,
+        newsOnly: true,
       })),
     });
   }
@@ -266,7 +267,12 @@ export class NewsPublisher {
       sourceType: NewsItemSource;
       sourceId: number;
       sentence: string;
-      team?: { teamId: number; name: string; abbr: string; logo: string | null } | null;
+      team?: {
+        teamId: number;
+        name: string;
+        abbr: string;
+        logo: string | null;
+      } | null;
       player?: {
         name: string;
         position: string | null;

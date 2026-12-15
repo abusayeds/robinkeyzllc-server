@@ -452,7 +452,7 @@ export class DfaSigningService {
       [offer.teamId],
       opts.auto ? 'Deal signed automatically' : 'Deal signed',
       `${offer.leaguePlayer.player.name} is signed${opts.auto ? ' (Day 7: it was still legal)' : ''}.`,
-      '/free-agency/accepted',
+      '/league/free-agency?tab=accepted',
     );
     // A signing can buy a hard cap: drop groups that no longer fit (§5).
     await this.offers.releaseOffersThatNoLongerFit(clock, offer.teamId, now);
@@ -714,7 +714,7 @@ export class DfaSigningService {
       [offer.teamId],
       'Agreed deal voided',
       `${offer.leaguePlayer.player.name} couldn’t be signed (${reason}). He returns to free agency and your team is barred from him for the rest of this free agency.`,
-      '/free-agency/accepted',
+      '/league/free-agency?tab=accepted',
     );
     await this.notify.league(
       offer.leagueId,

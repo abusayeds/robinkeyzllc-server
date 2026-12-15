@@ -499,7 +499,7 @@ export class DfaDecisionsService {
             [offer.teamId],
             `Priority group: ${facts.name} is ready`,
             `${facts.name} is ready to sign your offer before the higher-ranked players in its group. Confirm or pass within 12 hours (if you don’t answer: ${group.timeoutDefault === 'pass' ? 'pass' : 'confirm'}).`,
-            '/free-agency/groups',
+            '/league/free-agency?tab=groups',
           );
           return 'pending';
         }
@@ -687,7 +687,7 @@ export class DfaDecisionsService {
       [offer.teamId],
       `Agreed: ${name}`,
       `${name} agreed to terms with your team. Confirm the deal on Accepted Offers by ${confirmDeadline.toISOString().slice(0, 16).replace('T', ' ')} UTC (it signs itself at Day 7 if still legal).`,
-      '/free-agency/accepted',
+      '/league/free-agency?tab=accepted',
     );
     if (offer.groupId) {
       await this.notify.teams(
@@ -883,7 +883,7 @@ export class DfaDecisionsService {
       [home.id],
       `Offer sheet to match: ${name}`,
       `${name} signed a ${yearsText(offer.salaries.length)}, ${money(total)} offer sheet with ${offer.team.name}. You have 48 hours to match it exactly (Bird rights allowed). If you do nothing, he goes to ${offer.team.name}.`,
-      '/free-agency/offer-sheets',
+      '/league/free-agency?tab=my-offers',
     );
     await this.notify.teams(
       clock.leagueId,
@@ -1198,7 +1198,7 @@ export class DfaDecisionsService {
           [r.matchTeamId],
           `24 hours left to match: ${r.leaguePlayer.player.name}`,
           `Half of the 48-hour match window has passed. Match ${r.leaguePlayer.player.name}’s offer sheet or he goes to the other team.`,
-          '/free-agency/offer-sheets',
+          '/league/free-agency?tab=my-offers',
         );
       }
     }

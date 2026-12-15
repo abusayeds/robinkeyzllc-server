@@ -27,7 +27,7 @@ export class DfaNotifyService {
     teamIds: number[],
     title: string,
     detail: string,
-    link: string | null = '/free-agency',
+    link: string | null = '/league/free-agency?tab=my-offers',
     db: Db = this.prisma,
   ) {
     const owners = await this.ownersOf([...new Set(teamIds)], db);
@@ -45,12 +45,15 @@ export class DfaNotifyService {
     });
   }
 
-  /** Every member of the league (deadline reminders, pause, temperature). */
+  /**
+   * Every member of the league (deadline reminders, pause, temperature).
+   * V6: league news, so it pushes but stays out of the notifications panel.
+   */
   async league(
     leagueId: number,
     title: string,
     detail: string,
-    link: string | null = '/free-agency',
+    link: string | null = '/league/free-agency',
     db: Db = this.prisma,
   ) {
     const members = await db.leagueMember.findMany({
@@ -66,6 +69,7 @@ export class DfaNotifyService {
         title,
         detail,
         link,
+        newsOnly: true,
       })),
     });
   }
@@ -74,7 +78,7 @@ export class DfaNotifyService {
     leagueId: number,
     title: string,
     detail: string,
-    link: string | null = '/free-agency',
+    link: string | null = '/league/free-agency',
     db: Db = this.prisma,
   ) {
     const rows = await db.leagueMember.findMany({

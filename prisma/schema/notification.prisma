@@ -15,11 +15,17 @@ model Notification {
   // Null = not handled yet; set once sent (or nothing to send to).
   pushedAt DateTime?
 
+  // V6 (App fixes, Notifications item 4): league news (breaking news, other
+  // teams' moves, market updates) still pushes but stays out of the panel,
+  // which holds only things about the user's own team.
+  newsOnly Boolean @default(false)
+
   user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   league League? @relation(fields: [leagueId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
   @@index([userId, readAt])
+  @@index([userId, newsOnly, readAt])
   @@index([leagueId])
   @@index([pushedAt, type])
 }

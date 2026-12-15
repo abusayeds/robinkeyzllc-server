@@ -55,6 +55,21 @@ export class NotificationController {
     });
   }
 
+  @Get('unread-by-league')
+  @Auth()
+  async unreadByLeague(
+    @Res() res: Response,
+    @CurrentUser('id') userId: number,
+  ) {
+    const data = await this.notificationService.unreadByLeagueDB(userId);
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: 'Unread counts retrieved successfully',
+      data,
+    });
+  }
+
   @Patch('read-all')
   @Auth()
   async markAllRead(

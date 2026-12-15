@@ -47,6 +47,7 @@ export class NotificationService {
 
     const where: Prisma.NotificationWhereInput = {
       userId,
+      newsOnly: false,
       ...(query.leagueId ? { leagueId: query.leagueId } : {}),
       ...(query.unreadOnly ? { readAt: null } : {}),
     };
@@ -82,12 +83,23 @@ export class NotificationService {
     const count = await this.prisma.notification.count({
       where: {
         userId,
+        newsOnly: false,
         readAt: null,
         ...(leagueId ? { leagueId } : {}),
       },
     });
 
     return { unreadCount: count };
+  }
+
+  /** V6: unread counts per league, for the tabs, chips and league switcher. */
+  async unreadByLeagueDB(userId: number) {
+    const rows = await this.prisma.notification.groupBy({
+      by: ['leagueId'],
+      where: { userId, newsOnly: false, readAt: null },
+      _count: { _all: true },
+    });
+    return rows.map((r) => ({ leagueId: r.leagueId, unread: r._count._all }));
   }
 
   async markReadDB(userId: number, id: number): Promise<TNotification> {
@@ -114,6 +126,7 @@ export class NotificationService {
     const result = await this.prisma.notification.updateMany({
       where: {
         userId,
+        newsOnly: false,
         readAt: null,
         ...(leagueId ? { leagueId } : {}),
       },

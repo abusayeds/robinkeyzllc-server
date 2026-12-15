@@ -137,6 +137,19 @@ export class DfaJobsService {
 
     // Own free agent window opened: hidden values lock for every free agent.
     if (!market.lockedAt) {
+      // V6: the season blend preset locks with the hidden values, before
+      // anyone is priced.
+      if (!market.blendPreset) {
+        const preset = await this.market.blendPresetFor(
+          leagueId,
+          clock.seasonStartYear,
+        );
+        await this.prisma.dfaMarket.update({
+          where: { id: market.id },
+          data: { blendPreset: preset },
+        });
+        market.blendPreset = preset;
+      }
       await this.profileAll(clock, now);
       await this.prisma.dfaMarket.update({
         where: { id: market.id },
@@ -153,6 +166,22 @@ export class DfaJobsService {
       if (now.getUTCMinutes() % 5 === 0) {
         await this.market.syncFacts(market.id, now);
       }
+      // V6 Phase 2: a market locked before presets existed locks its preset
+      // now, so a later league setting change waits for next season.
+      if (!market.blendPreset) {
+        const preset = await this.market.blendPresetFor(
+          leagueId,
+          clock.seasonStartYear,
+        );
+        await this.prisma.dfaMarket.update({
+          where: { id: market.id },
+          data: { blendPreset: preset },
+        });
+        market.blendPreset = preset;
+      }
+      // V6 Phase 2: profiles priced before the pay curve are priced again,
+      // once (a no-op afterwards).
+      await this.market.repriceToV6(market.id, now);
     }
 
     await this.playerOptions(clock, now);

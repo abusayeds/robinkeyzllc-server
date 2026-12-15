@@ -4,7 +4,7 @@ import {
   assertStyleSwitchAllowed,
   styleSwitchState,
 } from '../dynamic-fa/style';
-import { LeagueRole, Prisma } from '@prisma/client';
+import { LeagueRole, Prisma, SeasonBlendPreset } from '@prisma/client';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { AppError } from '../../common/errors/appError';
 import { parseSeasonLabel } from '../../utils/season';
@@ -332,6 +332,23 @@ export class LeagueService {
       throw new AppError(HttpStatus.BAD_REQUEST, 'Nothing to update.');
     }
 
+    // V6: only presets the Super Admin has made available. NBA-style always is.
+    if (
+      payload.seasonBlendPreset !== undefined &&
+      payload.seasonBlendPreset !== SeasonBlendPreset.nbaStyle
+    ) {
+      const ranking = await this.prisma.rankingSettings.findUnique({
+        where: { id: 1 },
+        select: { enabledBlendPresets: true },
+      });
+      if (!ranking?.enabledBlendPresets.includes(payload.seasonBlendPreset)) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          'That season blend preset is not available.',
+        );
+      }
+    }
+
     this.assertSettingsAreCoherent({ ...existing, ...payload });
 
     const settings = await this.prisma.leagueSettings.update({
@@ -487,6 +504,42 @@ export class LeagueService {
     );
   }
 
+  /**
+   * V6: the season blend preset, the ones a commissioner may choose, and the
+   * preset this league year locked when its own free agent window opened.
+   */
+  private async blendPresetPayload(
+    settings: Prisma.LeagueSettingsGetPayload<object>,
+    seasonStartYear: number,
+  ) {
+    const [ranking, market] = await Promise.all([
+      this.prisma.rankingSettings.findUnique({
+        where: { id: 1 },
+        select: { enabledBlendPresets: true },
+      }),
+      this.prisma.dfaMarket.findUnique({
+        where: {
+          leagueId_seasonStartYear: {
+            leagueId: settings.leagueId,
+            seasonStartYear,
+          },
+        },
+        select: { blendPreset: true },
+      }),
+    ]);
+    const enabled = new Set<SeasonBlendPreset>([
+      SeasonBlendPreset.nbaStyle,
+      ...(ranking?.enabledBlendPresets ?? []),
+      // A preset already chosen stays listed even if later switched off.
+      settings.seasonBlendPreset,
+    ]);
+    return {
+      seasonBlendPreset: settings.seasonBlendPreset,
+      seasonBlendPresetOptions: [...enabled],
+      seasonBlendPresetLocked: market?.blendPreset ?? null,
+    };
+  }
+
   private async toSettingsPayload(
     settings: Prisma.LeagueSettingsGetPayload<object>,
     seasonStartYear: number,
@@ -532,6 +585,7 @@ export class LeagueService {
       // Article 2 — the rate future league years are projected at, which is
       // the commissioner's to set and not the CBA's.
       capGrowthPct: settings.capGrowthPct,
+      ...(await this.blendPresetPayload(settings, seasonStartYear)),
       minPlayerSalary: settings.minPlayerSalary,
       hardCapEnabled: settings.hardCapEnabled,
       hardCapThreshold: settings.hardCapThreshold,

@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { DfaTier, LeaguePlayerStatus } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
-import { RankingsService } from '../rankings/rankings.service';
+import { AvoraRankingsService } from '../rankings/avora-rankings.service';
 import { StandingsService } from '../scoring/standings.service';
 import { AGREED_STATUSES, etDay } from './dfa-context.service';
 import { teamStrengths, type Tier } from './engine/scoring';
@@ -15,7 +15,7 @@ export type StrengthRow = {
 
 /**
  * Team strength (spec §6): 50% last season's standings + 50% roster
- * strength (average imported rank of the top 10, agreed deals included).
+ * strength (V6: average Avora score of the top 10, agreed deals included).
  * Refreshed once a day at 3:00 AM ET; a player uses that day's numbers. With
  * no standings (a startup league's first season, an import league without
  * the Previous Record column) it is 100% roster.
@@ -24,7 +24,7 @@ export type StrengthRow = {
 export class DfaStrengthService {
   constructor(
     private readonly prisma: PrismaService,
-    private readonly rankings: RankingsService,
+    private readonly avora: AvoraRankingsService,
     private readonly standings: StandingsService,
   ) {}
 
@@ -59,9 +59,9 @@ export class DfaStrengthService {
 
   async refresh(leagueId: number, seasonStartYear: number, now = new Date()) {
     const day = etDay(now);
-    const [teams, rankSet, rostered, agreed] = await Promise.all([
+    const [teams, scoreMap, rostered, agreed] = await Promise.all([
       this.prisma.team.findMany({ where: { leagueId }, select: { id: true } }),
-      this.rankings.ranksFor(seasonStartYear),
+      this.avora.contractScores(),
       this.prisma.leaguePlayer.findMany({
         where: {
           leagueId,
@@ -80,8 +80,9 @@ export class DfaStrengthService {
       }),
     ]);
     if (teams.length === 0) return [];
-    const ranks = rankSet?.ranks ?? new Map<number, number>();
-    const unrankedAs = Math.max(0, ...ranks.values()) + 1;
+    const scores = scoreMap ?? new Map<number, number>();
+    // A player with no score counts as the lowest score anyone has.
+    const unscoredAs = scores.size > 0 ? Math.min(...scores.values()) : 0;
 
     // Last season's records, if every team has one.
     let records: Map<number, { w: number; l: number; t: number }> | null = null;
@@ -101,9 +102,9 @@ export class DfaStrengthService {
       teams.map((t) => [t.id, []]),
     );
     for (const p of rostered)
-      byTeam.get(p.teamId!)?.push(ranks.get(p.playerId) ?? null);
+      byTeam.get(p.teamId!)?.push(scores.get(p.playerId) ?? null);
     for (const a of agreed)
-      byTeam.get(a.teamId)?.push(ranks.get(a.leaguePlayer.playerId) ?? null);
+      byTeam.get(a.teamId)?.push(scores.get(a.leaguePlayer.playerId) ?? null);
 
     const result = teamStrengths(
       teams.map((t) => {
@@ -113,10 +114,10 @@ export class DfaStrengthService {
           wins: r ? r.w : null,
           losses: r ? r.l : null,
           ties: r ? r.t : null,
-          playerRanks: byTeam.get(t.id) ?? [],
+          playerScores: byTeam.get(t.id) ?? [],
         };
       }),
-      { unrankedAs, useStandings: records !== null },
+      { unscoredAs, useStandings: records !== null },
     );
 
     await this.prisma.$transaction([
@@ -130,7 +131,7 @@ export class DfaStrengthService {
           computedOn: day,
           standingsScore: r.standingsScore,
           rosterScore: r.rosterScore,
-          rosterAvgRank: r.rosterAvgRank,
+          rosterAvgScore: r.rosterAvgScore,
           strength: r.strength,
           place: r.place,
           tier: r.tier as DfaTier,

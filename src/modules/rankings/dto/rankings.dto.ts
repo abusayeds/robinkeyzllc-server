@@ -1,9 +1,8 @@
-import { Transform, Type } from 'class-transformer';
+import { Type } from 'class-transformer';
 import type { SeasonBlendPreset } from '@prisma/client';
 import {
   Allow,
   IsArray,
-  IsBoolean,
   IsIn,
   IsInt,
   IsNumber,
@@ -14,25 +13,6 @@ import {
   ValidateNested,
 } from 'class-validator';
 import type { RankBand } from '../rankings.rules';
-
-export class ImportRankingsQueryDto {
-  /** Check the file and return the preview, without writing anything. */
-  @IsOptional()
-  @Transform(({ value }) => value === true || value === 'true')
-  @IsBoolean()
-  dryRun?: boolean;
-}
-
-/**
- * The multipart body beside the file. `picks` is JSON text, because a
- * multipart field is a string: [{ "lineNumber": 4, "playerId": 123 }], with
- * playerId null to leave the row out.
- */
-export class ImportRankingsBodyDto {
-  @IsOptional()
-  @IsString()
-  picks?: string;
-}
 
 export class RankBandDto implements RankBand {
   @Type(() => Number)

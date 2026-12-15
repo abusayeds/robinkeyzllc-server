@@ -150,8 +150,9 @@ export class DfaExtensionsService {
     const facts = (await this.market.facts([leaguePlayerId])).get(
       leaguePlayerId,
     )!;
-    // Offseason extensions use last season's final rankings; in-season ones
-    // the current season's imports.
+    // V6: the ask comes from Avora's season blend, which leaves out the
+    // current season until he has 15 games. The rank season is kept for the
+    // CSV fallback only.
     const inSeason = now >= clock.inSeasonAt && now < clock.nextLeagueYearAt;
     const rankSeason = inSeason
       ? clock.seasonStartYear
@@ -177,8 +178,8 @@ export class DfaExtensionsService {
       rankSeason,
     });
 
-    // Minimum-track players (ask at his minimum) can't extend; an unranked
-    // player asks his current salary and can.
+    // Minimum-track players (ask at his minimum) can't extend. V6 rule 14:
+    // an unranked player asks his minimum too, so he is on that track.
     const kind = extensionKindFor(
       contract.contractType,
       priced.ask.ask <= priced.minimum,
@@ -285,6 +286,8 @@ export class DfaExtensionsService {
       startSeason,
       finalYearSalary,
       ask: priced.ask.ask,
+      // V6: "Ask based on previous season" while he has under 15 games.
+      askUsesPreviousSeason: priced.ask.market.askUsesPreviousSeason,
       rank: priced.rank,
       isTop15: priced.isTop15,
       limit,
@@ -392,6 +395,7 @@ export class DfaExtensionsService {
       window: s.window,
       rank: s.rank,
       ask: s.ask,
+      askUsesPreviousSeason: s.askUsesPreviousSeason,
       yearsWanted: s.wants,
       wantsOption: s.wantsOption,
       limit: s.limit,

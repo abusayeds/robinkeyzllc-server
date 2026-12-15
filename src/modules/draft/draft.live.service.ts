@@ -1,3 +1,4 @@
+import { AvoraRankingsService } from '../rankings/avora-rankings.service';
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { leagueContracts } from './league-contracts';
 import {
@@ -51,7 +52,7 @@ import { NewsPublisher } from '../news/news.publisher';
  */
 const MAX_AUTO_PICKS_PER_READ = 25;
 
-/** A player the auto-pick can take, ordered best-first by last season. */
+/** A player the auto-pick can take, best-first (Avora rank, then PPG). */
 type Candidate = { id: number; name: string; score: number };
 
 @Injectable()
@@ -63,6 +64,7 @@ export class DraftLiveService {
     private readonly capService: CapService,
     private readonly playerStats: PlayerStatsService,
     private readonly news: NewsPublisher,
+    private readonly avora: AvoraRankingsService,
   ) {}
 
   /**
@@ -347,11 +349,10 @@ export class DraftLiveService {
   /**
    * Who the clock gives the pick to.
    *
-   * Last completed season's points per game, which is the column the board
-   * itself is sorted on, so an auto-pick takes the player the owner would
-   * most likely have taken. A player with no synced lines has no score and
-   * comes last — before a backfill that is everybody, and then it falls back
-   * to the board's own alphabetical order, which is at least not random.
+   * V6 (PDF page 10): the best available by the Avora rank shown on player
+   * cards (Live Rank in season, the last locked rank in the offseason).
+   * Players Avora has not ranked — most rookies — come after every ranked
+   * player, ordered by last completed season's points per game, then by name.
    */
   private async bestAvailable(
     leagueId: number,
@@ -370,11 +371,20 @@ export class DraftLiveService {
       where,
       orderBy: [{ lastName: 'asc' }, { firstName: 'asc' }],
       select: { id: true, name: true },
-      // Enough that the best available is almost certainly inside it, without
-      // pulling four hundred rows to award one pick.
-      take: 200,
     });
     if (players.length === 0) return null;
+
+    const ranks = await this.avora.shownRanks();
+    let ranked: Candidate | null = null;
+    for (const player of players) {
+      const rank = ranks.get(player.id);
+      if (rank === undefined) continue;
+      // Lower rank is better; stored as a negative score so higher wins.
+      if (!ranked || -rank > ranked.score) {
+        ranked = { id: player.id, name: player.name, score: -rank };
+      }
+    }
+    if (ranked) return ranked;
 
     const statsSeason = await this.playerStats.seasonForDraft(seasonStartYear);
     if (!statsSeason) {

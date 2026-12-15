@@ -184,7 +184,10 @@ export class DfaViewsService {
 
     const players = profiles.map((p) => {
       const o = ownByPlayer.get(p.leaguePlayerId);
-      const basis = p.marketBasis as { basis?: string } | null;
+      const basis = p.marketBasis as {
+        basis?: string;
+        askUsesPreviousSeason?: boolean;
+      } | null;
       return {
         profileId: p.id,
         leaguePlayerId: p.leaguePlayerId,
@@ -200,6 +203,7 @@ export class DfaViewsService {
         breakdown: {
           marketValue: p.marketValue,
           basis: basis?.basis ?? null,
+          askUsesPreviousSeason: basis?.askUsesPreviousSeason ?? false,
           agePct: p.agePct,
           temperaturePct: p.temperaturePct,
           interestBumpPct: p.bumpPct,

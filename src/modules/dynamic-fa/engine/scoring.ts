@@ -205,15 +205,18 @@ export type TeamStrengthInput = {
   wins: number | null;
   losses: number | null;
   ties: number | null;
-  /** Imported current-season ranks of every player (agreed deals included). */
-  playerRanks: (number | null)[];
+  /**
+   * V6: Avora contract scores of every player (agreed deals included); null
+   * for a player with none.
+   */
+  playerScores: (number | null)[];
 };
 
 export type TeamStrength = {
   teamId: number;
   standingsScore: number | null;
   rosterScore: number;
-  rosterAvgRank: number;
+  rosterAvgScore: number;
   strength: number;
   place: number;
   tier: Tier;
@@ -239,16 +242,19 @@ function places<T>(items: T[], key: (t: T) => number, higherIsBetter: boolean) {
   return out;
 }
 
-/** Top 10 players by rank; an unranked player counts one past the list. */
-export function rosterAverageRank(
-  ranks: (number | null)[],
-  unrankedAs: number,
+/**
+ * V6: the average Avora score of his top 10 players. A player with no score,
+ * and an empty roster spot, counts as `unscoredAs` (the lowest score).
+ */
+export function rosterAverageScore(
+  scores: (number | null)[],
+  unscoredAs: number,
 ) {
-  const values = ranks
-    .map((r) => r ?? unrankedAs)
-    .sort((a, b) => a - b)
+  const values = scores
+    .map((s) => s ?? unscoredAs)
+    .sort((a, b) => b - a)
     .slice(0, 10);
-  while (values.length < 10) values.push(unrankedAs);
+  while (values.length < 10) values.push(unscoredAs);
   return values.reduce((s, v) => s + v, 0) / 10;
 }
 
@@ -262,12 +268,12 @@ export function tierForPlace(place: number, n: number): Tier {
 
 export function teamStrengths(
   teams: TeamStrengthInput[],
-  opts: { unrankedAs: number; useStandings: boolean },
+  opts: { unscoredAs: number; useStandings: boolean },
 ): TeamStrength[] {
   const n = teams.length;
   const withAvg = teams.map((t) => ({
     t,
-    avg: rosterAverageRank(t.playerRanks, opts.unrankedAs),
+    avg: rosterAverageScore(t.playerScores, opts.unscoredAs),
     pct:
       t.wins === null || t.losses === null
         ? null
@@ -276,7 +282,7 @@ export function teamStrengths(
             return games > 0 ? (t.wins + (t.ties ?? 0) / 2) / games : 0;
           })(),
   }));
-  const rosterPlaces = places(withAvg, (x) => x.avg, false);
+  const rosterPlaces = places(withAvg, (x) => x.avg, true);
   const useStandings =
     opts.useStandings && withAvg.every((x) => x.pct !== null);
   const standingPlaces = useStandings
@@ -301,7 +307,7 @@ export function teamStrengths(
     teamId: s.x.t.teamId,
     standingsScore: s.standingsScore,
     rosterScore: s.rosterScore,
-    rosterAvgRank: s.x.avg,
+    rosterAvgScore: s.x.avg,
     strength: s.strength,
     place: i + 1,
     tier: tierForPlace(i + 1, n),

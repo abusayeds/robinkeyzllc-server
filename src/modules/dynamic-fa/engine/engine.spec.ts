@@ -11,7 +11,6 @@ import {
   computeAsk,
   interestBumpPct,
   marketTemperature,
-  marketValue,
   yearsWanted,
   wantsPlayerOption,
 } from './ask';
@@ -49,20 +48,7 @@ import {
   type OfferForScoring,
   type PlayerForScoring,
 } from './scoring';
-import type { RankBand } from '../../rankings/rankings.rules';
 import { autoYearsOfService } from '../../nba/years-of-service';
-
-const TABLE: RankBand[] = [
-  { fromRank: 1, toRank: 15, value: 'max' },
-  { fromRank: 16, toRank: 30, value: 25 },
-  { fromRank: 31, toRank: 50, value: 20 },
-  { fromRank: 51, toRank: 75, value: 15 },
-  { fromRank: 76, toRank: 100, value: 11 },
-  { fromRank: 101, toRank: 150, value: 8 },
-  { fromRank: 151, toRank: 200, value: 5 },
-  { fromRank: 201, toRank: 250, value: 3 },
-  { fromRank: 251, toRank: null, value: 'minimum' },
-];
 
 const M = (v: number) => Math.round(v / 10_000) / 100;
 
@@ -309,58 +295,53 @@ describe('§19 limits', () => {
   });
 });
 
-describe('§3 ask', () => {
-  const market = Array.from({ length: 11 }, (_, i) => ({
-    rank: 35 + i,
-    pctOfCap: (20 / 150) * 100,
-  }));
+describe('§3 ask (V6: pay curve x temperature)', () => {
+  const value = (pctOfCap: number | null) => ({
+    pctOfCap,
+    blendedScore: pctOfCap === null ? null : 3,
+    basis: 'test',
+    askUsesPreviousSeason: false,
+  });
   const input = {
-    rank: 40,
-    age: 31,
+    value: value(20),
     salaryCap: 150_000_000,
-    market,
-    defaultTable: TABLE,
     maxSalary: 45_000_000,
     minimumSalary: 1_300_000,
     temperaturePct: -15,
     temperature: 'cold' as const,
   };
 
-  it('spec example: $20M × 0.90 × 0.85 = $15.3M, 3 years with a player option', () => {
+  it('20% of a $150M cap, cold market: $30M x 0.85 = $25.5M; age adds nothing', () => {
     const ask = computeAsk(input);
-    expect(ask.market.basis).toBe('players ranked 35–45');
-    expect(ask.ask).toBe(15_300_000);
+    expect(ask.market.amount).toBe(30_000_000);
+    expect(ask.market.source).toBe('payCurve');
+    expect(ask.ask).toBe(25_500_000);
     expect(
       yearsWanted({ age: 31, ownTeamWithBird: false, oldPlayerDraw: 0 }),
     ).toBe(3);
     expect(wantsPlayerOption(false, 31)).toBe(true);
   });
 
-  it('widens a thin band, then falls back to the default table', () => {
-    const thin = [{ rank: 70, pctOfCap: 10 }];
-    expect(marketValue({ ...input, market: thin }).source).toBe('defaultTable');
-    expect(marketValue({ ...input, market: thin }).pctOfCap).toBe(20);
-    const wide = Array.from({ length: 5 }, (_, i) => ({
-      rank: 52 + i,
-      pctOfCap: 12,
-    }));
-    expect(marketValue({ ...input, market: wide }).basis).toBe(
-      'players ranked 20–60',
-    );
+  it('capped at his max, floored at his minimum; no top-15 max rule', () => {
+    const top = { ...input, value: value(35), temperaturePct: 0 };
+    expect(computeAsk(top).ask).toBe(45_000_000);
+    expect(computeAsk(top).limitedBy).toBe('max');
+    expect(computeAsk({ ...input, value: value(0.5) }).ask).toBe(1_300_000);
+    expect(computeAsk({ ...input, value: value(0.5) }).minimumTrack).toBe(true);
   });
 
-  it('top 15 ask their max; nobody below the minimum; unranked is minimum track', () => {
-    expect(computeAsk({ ...input, rank: 7 }).ask).toBe(45_000_000);
-    expect(computeAsk({ ...input, rank: null }).minimumTrack).toBe(true);
-    expect(computeAsk({ ...input, rank: 300, market: [] }).ask).toBe(1_300_000);
+  it('extensions leave out market temperature', () => {
+    expect(computeAsk({ ...input, forExtension: true }).ask).toBe(30_000_000);
+  });
+
+  it('unranked asks his minimum, extensions included (V6 rule 14)', () => {
+    expect(computeAsk({ ...input, value: value(null) }).ask).toBe(1_300_000);
+    expect(computeAsk({ ...input, value: value(null) }).minimumTrack).toBe(
+      true,
+    );
     expect(
-      computeAsk({
-        ...input,
-        rank: null,
-        forExtension: true,
-        currentSalary: 9_000_000,
-      }).ask,
-    ).toBe(9_000_000);
+      computeAsk({ ...input, value: value(null), forExtension: true }).ask,
+    ).toBe(1_300_000);
   });
 
   it('temperature bands, interest bump, years and range', () => {
@@ -652,14 +633,14 @@ describe('§6 team strength', () => {
         wins: 100 - s,
         losses: s,
         ties: 0,
-        playerRanks: Array(10).fill(r * 10),
+        // Higher score is stronger: rank-like r maps to a falling score.
+        playerScores: Array(10).fill(100 - r * 10),
       };
     });
     const result = new Map(
-      teamStrengths(teams, { unrankedAs: 999, useStandings: true }).map((t) => [
-        t.teamId,
-        t.tier,
-      ]),
+      teamStrengths(teams, { unscoredAs: -999, useStandings: true }).map(
+        (t) => [t.teamId, t.tier],
+      ),
     );
     expect(result.get(100)).toBe('contender');
     expect(result.get(101)).toBe('playoff');
@@ -669,10 +650,10 @@ describe('§6 team strength', () => {
   it('first season: 100% roster', () => {
     const t = teamStrengths(
       [
-        { teamId: 1, wins: null, losses: null, ties: null, playerRanks: [1] },
-        { teamId: 2, wins: null, losses: null, ties: null, playerRanks: [50] },
+        { teamId: 1, wins: null, losses: null, ties: null, playerScores: [9] },
+        { teamId: 2, wins: null, losses: null, ties: null, playerScores: [2] },
       ],
-      { unrankedAs: 300, useStandings: true },
+      { unscoredAs: -5, useStandings: true },
     );
     expect(t[0]).toMatchObject({
       teamId: 1,

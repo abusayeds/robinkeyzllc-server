@@ -7,6 +7,7 @@ import {
   LeaguePlayerStatus,
   Prisma,
   QualifyingOfferStatus,
+  SeasonBlendPreset,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { RankingsService } from '../rankings/rankings.service';
@@ -17,15 +18,14 @@ import {
   rollMotivation,
 } from './engine/agent';
 import {
-  ageAdjustmentPct,
   askingRange,
   computeAsk,
   marketTemperature,
-  MarketContract,
   roundTo100k,
   wantsPlayerOption,
   yearsWanted,
 } from './engine/ask';
+import { AvoraRankingsService } from '../rankings/avora-rankings.service';
 import { newSeed } from './engine/random';
 import { ageOn, maxSalary } from './engine/salary';
 import { dropOneDay } from '../rankings/rankings.rules';
@@ -84,7 +84,25 @@ export class DfaMarketService {
     private readonly prisma: PrismaService,
     private readonly ctx: DfaContextService,
     private readonly rankings: RankingsService,
+    private readonly avora: AvoraRankingsService,
   ) {}
+
+  /**
+   * V6: the league's season blend preset, as locked on the market when the
+   * own free agent window opened, else the league's setting today.
+   */
+  async blendPresetFor(leagueId: number, seasonStartYear: number) {
+    const market = await this.prisma.dfaMarket.findUnique({
+      where: { leagueId_seasonStartYear: { leagueId, seasonStartYear } },
+      select: { blendPreset: true },
+    });
+    if (market?.blendPreset) return market.blendPreset;
+    const settings = await this.prisma.leagueSettings.findUnique({
+      where: { leagueId },
+      select: { seasonBlendPreset: true },
+    });
+    return settings?.seasonBlendPreset ?? SeasonBlendPreset.nbaStyle;
+  }
 
   async agentSettings() {
     const row = await this.rankings.agentSettings();
@@ -201,53 +219,6 @@ export class DfaMarketService {
   }
 
   // -------------------------------------------------------------------------
-  // The market snapshot (§3): every league contract for the upcoming season,
-  // except rookie scale, second-round, two-way, minimum, dead cap and
-  // just-expired, as % of the league's cap, with each player's rank.
-  // -------------------------------------------------------------------------
-
-  async marketSnapshot(
-    leagueId: number,
-    seasonStartYear: number,
-    salaryCap: number,
-    ranks: ReadonlyMap<number, number>,
-  ): Promise<MarketContract[]> {
-    const years = await this.prisma.contractYear.findMany({
-      where: {
-        seasonStartYear,
-        contract: {
-          leagueId,
-          isActive: true,
-          contractType: {
-            notIn: [
-              ContractType.rookieScale,
-              ContractType.twoWay,
-              ContractType.veteranMinimum,
-            ],
-          },
-          OR: [{ draftRound: null }, { draftRound: { not: 2 } }],
-        },
-      },
-      select: {
-        salary: true,
-        contract: {
-          select: { leaguePlayer: { select: { playerId: true } } },
-        },
-      },
-    });
-    if (salaryCap <= 0) return [];
-    const minimumFloor = await this.ctx.minimumSalary(salaryCap, 0);
-    const out: MarketContract[] = [];
-    for (const y of years) {
-      const rank = ranks.get(y.contract.leaguePlayer.playerId);
-      // Minimum contracts are left out even when not typed as such.
-      if (rank === undefined || y.salary <= minimumFloor) continue;
-      out.push({ rank, pctOfCap: (y.salary / salaryCap) * 100 });
-    }
-    return out;
-  }
-
-  // -------------------------------------------------------------------------
   // Motivation: rolled once, carried everywhere (§4).
   // -------------------------------------------------------------------------
 
@@ -298,12 +269,13 @@ export class DfaMarketService {
     rankSeason?: number;
   }) {
     const cap = await this.ctx.capFor(input.leagueId, input.seasonStartYear);
-    const settings = await this.agentSettings();
     const rankSet = await this.rankings.ranksFor(
       input.rankSeason ?? input.seasonStartYear,
     );
-    const ranks = rankSet?.ranks ?? new Map<number, number>();
-    const rank = ranks.get(input.f.playerId) ?? null;
+    const rank = rankSet?.ranks.get(input.f.playerId) ?? null;
+    // Kept for the rules that still name a top-15 player (Rose rule,
+    // supermax, no daily drops, wants a player option). It no longer sets
+    // the ask: the pay curve does (V6, PDF page 9).
     const isTop15 = rank !== null && rank <= 15;
     const age = ageOf(input.f, input.now);
     const minimum = await this.ctx.minimumSalary(
@@ -320,25 +292,24 @@ export class DfaMarketService {
       signAndTrade: false,
       rookieExtension: false,
     });
-    const market = await this.marketSnapshot(
-      input.leagueId,
-      input.seasonStartYear,
-      cap.salaryCap,
-      ranks,
+    // V6: pay curve on his blended score, for this league's size and preset.
+    const [teamCount, preset] = await Promise.all([
+      this.prisma.team.count({ where: { leagueId: input.leagueId } }),
+      this.blendPresetFor(input.leagueId, input.seasonStartYear),
+    ]);
+    const value = await this.avora.contractValue(
+      input.f.playerId,
+      preset,
+      Math.max(2, teamCount),
     );
     const ask = computeAsk({
-      rank,
-      age,
+      value,
       salaryCap: cap.salaryCap,
-      market,
-      defaultTable: settings.defaultRankTable,
       maxSalary: max.amount,
       minimumSalary: minimum,
-      temperaturePct: input.forExtension ? 0 : input.temperaturePct,
-      temperature: input.forExtension ? null : input.temperature,
+      temperaturePct: input.temperaturePct,
+      temperature: input.temperature,
       forExtension: input.forExtension,
-      currentSalary: input.currentSalary,
-      ageBands: settings.tuning.age,
     });
     return {
       ask,
@@ -451,7 +422,8 @@ export class DfaMarketService {
         wantsOption: wantsPlayerOption(priced.isTop15, priced.age),
         marketValue: priced.ask.market.amount,
         marketBasis: priced.ask.market as unknown as Prisma.InputJsonValue,
-        agePct: priced.ask.agePct,
+        // V6: age no longer moves the dollars.
+        agePct: 0,
         temperaturePct: priced.ask.temperaturePct,
         baseAsk: priced.ask.ask,
         ask: priced.ask.ask,
@@ -584,17 +556,16 @@ export class DfaMarketService {
         changed += 1;
         continue;
       }
-      const agePct = ageAdjustmentPct(age, tuning.age);
-      const ratio = (1 + agePct / 100) / (1 + p.agePct / 100);
+      // V6: age sets only the years; the dollars stay, held inside his new
+      // minimum and max (years of service may have moved them).
       const clamp = (v: number) => Math.min(max, Math.max(minimum, v));
-      const ask = p.isTop15 ? max : clamp(roundTo100k(p.ask * ratio));
-      const baseAsk = p.isTop15 ? max : clamp(roundTo100k(p.baseAsk * ratio));
+      const ask = clamp(roundTo100k(p.ask));
+      const baseAsk = clamp(roundTo100k(p.baseAsk));
       const range = askingRange(ask, p.rangePosition, tuning.rangeWidthPct);
       await this.prisma.dfaProfile.update({
         where: { id: p.id },
         data: {
           ...base,
-          agePct,
           baseAsk,
           ask,
           floor: Math.max(minimum, Math.round((ask * p.floorPct) / 100)),
@@ -611,6 +582,102 @@ export class DfaMarketService {
   }
 
   /**
+   * V6 Phase 2 catch-up: a profile priced before the pay curve existed
+   * (rank bands, age adjustment, top-15 max) is priced again on the pay
+   * curve, once. Hidden values, years wanted, the interest bump and the
+   * daily drops already applied are kept; only the dollars are worked out
+   * again. A profile on the in-season minimum track stays there. Returns how
+   * many profiles were re-priced.
+   */
+  async repriceToV6(marketId: number, now = new Date()) {
+    const all = await this.prisma.dfaProfile.findMany({
+      where: { marketId, status: DfaProfileStatus.onMarket },
+    });
+    // Only a V6 basis carries askUsesPreviousSeason (the old model also had
+    // a 'minimum' source, so the source alone can't tell them apart).
+    const isV6 = (basis: Prisma.JsonValue) =>
+      typeof basis === 'object' &&
+      basis !== null &&
+      !Array.isArray(basis) &&
+      'askUsesPreviousSeason' in basis;
+    const stale = all.filter((p) => !isV6(p.marketBasis));
+    if (!stale.length) return 0;
+
+    const market = await this.prisma.dfaMarket.findUniqueOrThrow({
+      where: { id: marketId },
+    });
+    const inSeason = !!market.inSeasonAt || market.startedLate;
+    const facts = await this.facts(stale.map((p) => p.leaguePlayerId));
+    const settings = await this.agentSettings();
+    let changed = 0;
+    for (const p of stale) {
+      const f = facts.get(p.leaguePlayerId);
+      if (!f) continue;
+      const applyTemperature = !!market.moratoriumAt;
+      const priced = await this.price({
+        leagueId: market.leagueId,
+        seasonStartYear: market.seasonStartYear,
+        f,
+        now,
+        temperaturePct: applyTemperature ? market.temperaturePct : 0,
+        temperature: applyTemperature ? market.temperature : null,
+      });
+      const min = priced.minimum;
+      const max = priced.max;
+      const keepMinimum = p.minimumTrack && inSeason;
+      const dropPct = p.isRestricted
+        ? settings.rfaDailyDropPct
+        : settings.dailyDropPct;
+      const baseAsk = priced.ask.ask;
+      let ask = Math.min(max, roundTo100k(baseAsk * (1 + p.bumpPct / 100)));
+      for (let i = 0; i < p.dropsApplied; i += 1) {
+        ask = dropOneDay(ask, dropPct, min);
+      }
+      const minimumTrack = keepMinimum || priced.ask.minimumTrack || ask <= min;
+      if (minimumTrack) ask = min;
+      const range = askingRange(
+        ask,
+        p.rangePosition,
+        settings.tuning.rangeWidthPct,
+      );
+      await this.prisma.dfaProfile.update({
+        where: { id: p.id },
+        data: {
+          rank: priced.rank,
+          rankSourceRef: priced.rankSourceRef,
+          isTop15: priced.isTop15,
+          minSalary: min,
+          maxSalary: max,
+          marketValue: priced.ask.market.amount,
+          marketBasis: priced.ask.market as unknown as Prisma.InputJsonValue,
+          agePct: 0,
+          temperaturePct: priced.ask.temperaturePct,
+          baseAsk: minimumTrack ? min : baseAsk,
+          ask,
+          floor: minimumTrack
+            ? min
+            : Math.max(min, Math.round((ask * p.floorPct) / 100)),
+          rangeLow: minimumTrack ? min : range.low,
+          rangeHigh: minimumTrack ? min : range.high,
+          minimumTrack,
+          ...(minimumTrack
+            ? {
+                yearsWanted: Math.min(2, p.yearsWanted),
+                wantsOption: false,
+                bumpPct: 0,
+              }
+            : { wantsOption: wantsPlayerOption(priced.isTop15, priced.age) }),
+        },
+      });
+      changed += 1;
+    }
+    this.logger.log(
+      `Market ${marketId}: ${changed} profiles re-priced on the V6 pay curve.`,
+    );
+    return changed;
+  }
+
+  /**
    * Re-prices a profile still on the market with a new temperature (the
    * moratorium; again at the start of the season). After the moratorium an
    * ask only ever goes down.
@@ -619,7 +686,9 @@ export class DfaMarketService {
     const p = await this.prisma.dfaProfile.findUniqueOrThrow({
       where: { id: profileId },
     });
-    if (p.status !== DfaProfileStatus.onMarket || p.isTop15 || p.minimumTrack) {
+    // V6: a top-15 player no longer asks his max, so temperature moves him
+    // like anyone else.
+    if (p.status !== DfaProfileStatus.onMarket || p.minimumTrack) {
       return p;
     }
     const raw =
@@ -654,7 +723,7 @@ export class DfaMarketService {
     const p = await this.prisma.dfaProfile.findUniqueOrThrow({
       where: { id: profileId },
     });
-    if (bumpPct <= p.bumpPct || p.isTop15) return p;
+    if (bumpPct <= p.bumpPct) return p;
     const ask = Math.min(
       p.maxSalary,
       Math.round((p.baseAsk * (1 + bumpPct / 100)) / 100_000) * 100_000,

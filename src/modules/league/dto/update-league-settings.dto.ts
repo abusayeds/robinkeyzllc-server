@@ -4,6 +4,7 @@ import {
   FreeAgencyStyle,
   HardCapThreshold,
   LeagueSetupMode,
+  SeasonBlendPreset,
   WaiverPriorityMode,
 } from '@prisma/client';
 import {
@@ -97,6 +98,14 @@ export class UpdateLeagueSettingsDto {
   @Min(0)
   @Max(25)
   capGrowthPct?: number;
+
+  /**
+   * V6: how a player's last three seasons are blended into his contract
+   * value. Only presets the Super Admin has enabled are accepted.
+   */
+  @IsOptional()
+  @IsEnum(SeasonBlendPreset)
+  seasonBlendPreset?: SeasonBlendPreset;
 
   @IsOptional()
   @Type(() => Number)

@@ -1033,11 +1033,16 @@ export class DfaOffersService {
   /** §3 breakdown card: how his range was set, without his hidden values. */
   breakdown(s: Pick<Situation, 'profile'>) {
     const p = s.profile;
-    const basis = p.marketBasis as { basis?: string };
+    const basis = p.marketBasis as {
+      basis?: string;
+      askUsesPreviousSeason?: boolean;
+    };
     return {
       rank: p.rank,
       marketValue: p.marketValue,
       basis: basis?.basis ?? null,
+      // V6: "Ask based on previous season" (under 15 games when priced).
+      askUsesPreviousSeason: basis?.askUsesPreviousSeason ?? false,
       agePct: p.agePct,
       temperaturePct: p.temperaturePct,
       interestBumpPct: p.bumpPct,

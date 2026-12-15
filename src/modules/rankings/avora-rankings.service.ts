@@ -33,10 +33,15 @@ import {
   DEFAULT_PAY_CURVE,
   PayAnchor,
   payCurveProblems,
+  payCurvePct,
   placeAnchors,
   readPayCurve,
 } from './engine/pay-curve';
 import { gScoreWeights, GameLine, weeklyTotals } from './engine/weights';
+import type { PayCurveValue } from '../dynamic-fa/engine/ask';
+
+const seasonText = (season: number) =>
+  `${season}-${String((season + 1) % 100).padStart(2, '0')}`;
 
 /** The calendar date in New York: the night a run describes. */
 export function easternDate(now: Date): Date {
@@ -720,6 +725,60 @@ export class AvoraRankingsService {
     return { sourceRef: ref, label, ranks };
   }
 
+  /**
+   * V6: Avora contract scores by player id (the score behind each Contract
+   * Rank), for team strength. Null when nothing has been ranked yet.
+   */
+  async contractScores(): Promise<Map<number, number> | null> {
+    const mode = await this.mode();
+    if (!mode) return null;
+    const rows =
+      mode.mode === 'live'
+        ? await this.prisma.playerScoreNightly.findMany({
+            where: { runDate: mode.runDate, playerId: { not: null } },
+            select: { playerId: true, contractScore: true },
+          })
+        : await this.prisma.playerSeasonScore.findMany({
+            where: { season: mode.season, playerId: { not: null } },
+            select: { playerId: true, contractScore: true },
+          });
+    const out = new Map<number, number>();
+    for (const r of rows) {
+      if (r.playerId !== null && r.contractScore !== null) {
+        out.set(r.playerId, r.contractScore);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The one rank shown on player cards (PDF page 43): Live Rank during the
+   * regular season, the last locked rank in the offseason. By player id.
+   */
+  async shownRanks(): Promise<Map<number, number>> {
+    const mode = await this.mode();
+    const out = new Map<number, number>();
+    if (!mode) return out;
+    if (mode.mode === 'live') {
+      const rows = await this.prisma.playerScoreNightly.findMany({
+        where: { runDate: mode.runDate, playerId: { not: null } },
+        select: { playerId: true, liveRank: true },
+      });
+      for (const r of rows)
+        if (r.playerId !== null && r.liveRank !== null)
+          out.set(r.playerId, r.liveRank);
+    } else {
+      const rows = await this.prisma.playerSeasonScore.findMany({
+        where: { season: mode.season, playerId: { not: null } },
+        select: { playerId: true, contractRank: true },
+      });
+      for (const r of rows)
+        if (r.playerId !== null && r.contractRank !== null)
+          out.set(r.playerId, r.contractRank);
+    }
+    return out;
+  }
+
   /** The ranking table for owners. */
   async list(input: { search?: string; limit?: number; offset?: number }) {
     const mode = await this.mode();
@@ -832,34 +891,21 @@ export class AvoraRankingsService {
     };
   }
 
-  /** One player's ranking history and season blend. */
-  async player(playerId: number, preset: BlendPreset = 'nbaStyle') {
-    const player = await this.prisma.player.findUnique({
-      where: { id: playerId },
-      select: { id: true, name: true, bdlPlayerId: true },
-    });
-    if (!player) throw new AppError(HttpStatus.NOT_FOUND, 'Player not found.');
-
-    const run = await this.latestRun();
-    const live =
-      run && player.bdlPlayerId !== null
-        ? await this.prisma.playerScoreNightly.findUnique({
-            where: {
-              runDate_bdlPlayerId: {
-                runDate: run.runDate,
-                bdlPlayerId: player.bdlPlayerId,
-              },
-            },
-          })
-        : null;
-    const seasons =
-      player.bdlPlayerId === null
-        ? []
-        : await this.prisma.playerSeasonScore.findMany({
-            where: { bdlPlayerId: player.bdlPlayerId },
-            orderBy: { season: 'desc' },
-          });
-
+  /**
+   * Which season scores go into his blend (PDF page 6). "This season" is the
+   * live season once it counts for him; before that, and in the offseason,
+   * his locked seasons.
+   */
+  private async blendInputFor(
+    run: { runDate: Date; season: number } | null,
+    live: { score: number | null; contractSource: ContractRankSource } | null,
+    seasons: {
+      season: number;
+      score: number | null;
+      contractSource: ContractRankSource;
+      carriedFromSeason: number | null;
+    }[],
+  ) {
     const current = await this.currentSeason();
     const liveCounts =
       live !== null &&
@@ -891,10 +937,179 @@ export class AvoraRankingsService {
             liveScore: live?.score ?? null,
             locked,
           });
+    return { blendInput, liveCounts };
+  }
+
+  /** Pay-curve anchor scores, cached briefly: one pricing pass asks often. */
+  private curveCache: { key: string; at: number; scores: number[] } | null =
+    null;
+
+  private async curveScores(): Promise<number[]> {
+    const mode = await this.mode();
+    if (!mode) return [];
+    const key =
+      mode.mode === 'live'
+        ? `live:${isoDay(mode.runDate)}`
+        : `locked:${mode.season}`;
+    if (
+      this.curveCache &&
+      this.curveCache.key === key &&
+      Date.now() - this.curveCache.at < 60_000
+    ) {
+      return this.curveCache.scores;
+    }
+    const rows =
+      mode.mode === 'live'
+        ? await this.prisma.playerScoreNightly.findMany({
+            where: { runDate: mode.runDate, score: { not: null } },
+            select: { score: true },
+          })
+        : await this.prisma.playerSeasonScore.findMany({
+            where: { season: mode.season, score: { not: null } },
+            select: { score: true },
+          });
+    const scores = rows.map((r) => r.score as number);
+    this.curveCache = { key, at: Date.now(), scores };
+    return scores;
+  }
+
+  /**
+   * V6 Phase 2: his contract value as a share of the cap (PDF pages 6-9):
+   * the blended score placed on the pay curve for a league of `teamCount`
+   * teams. Null share = unranked (asks his minimum).
+   */
+  async contractValue(
+    playerId: number,
+    preset: BlendPreset,
+    teamCount: number,
+  ): Promise<PayCurveValue> {
+    const player = await this.prisma.player.findUnique({
+      where: { id: playerId },
+      select: { bdlPlayerId: true },
+    });
+    const unranked = (askUsesPreviousSeason: boolean): PayCurveValue => ({
+      pctOfCap: null,
+      blendedScore: null,
+      basis: 'Unranked: asks his minimum',
+      askUsesPreviousSeason,
+    });
+    if (!player || player.bdlPlayerId === null) return unranked(false);
+
+    const run = await this.latestRun();
+    const live = run
+      ? await this.prisma.playerScoreNightly.findUnique({
+          where: {
+            runDate_bdlPlayerId: {
+              runDate: run.runDate,
+              bdlPlayerId: player.bdlPlayerId,
+            },
+          },
+          select: { score: true, contractSource: true },
+        })
+      : null;
+    const seasons = await this.prisma.playerSeasonScore.findMany({
+      where: { bdlPlayerId: player.bdlPlayerId },
+      select: {
+        season: true,
+        score: true,
+        contractSource: true,
+        carriedFromSeason: true,
+      },
+    });
+    const { blendInput, liveCounts } = await this.blendInputFor(
+      run,
+      live,
+      seasons,
+    );
+    const mode = await this.mode();
+    const askUsesPreviousSeason = mode?.mode === 'live' && !liveCounts;
+    const blend = blendScores(blendInput, preset);
+    if (!blend) return unranked(askUsesPreviousSeason);
+
+    const settings = await this.settings();
+    const placed = placeAnchors(
+      settings.payCurve,
+      await this.curveScores(),
+      teamCount,
+    );
+    const pct = payCurvePct(blend.score, placed);
+    const parts = blend.parts
+      .map((p) => `${seasonText(p.season)} ${p.pct}%`)
+      .join(' · ');
+    return {
+      pctOfCap: Math.round(pct * 100) / 100,
+      blendedScore: round(blend.score, 3),
+      basis: `Blended score ${blend.score.toFixed(2)} (${parts}) → ${pct.toFixed(1)}% of the cap`,
+      askUsesPreviousSeason,
+    };
+  }
+
+  /** One player's ranking history and season blend. */
+  async player(playerId: number, preset: BlendPreset = 'nbaStyle') {
+    const player = await this.prisma.player.findUnique({
+      where: { id: playerId },
+      select: { id: true, name: true, bdlPlayerId: true },
+    });
+    if (!player) throw new AppError(HttpStatus.NOT_FOUND, 'Player not found.');
+
+    const run = await this.latestRun();
+    const live =
+      run && player.bdlPlayerId !== null
+        ? await this.prisma.playerScoreNightly.findUnique({
+            where: {
+              runDate_bdlPlayerId: {
+                runDate: run.runDate,
+                bdlPlayerId: player.bdlPlayerId,
+              },
+            },
+          })
+        : null;
+    const seasons =
+      player.bdlPlayerId === null
+        ? []
+        : await this.prisma.playerSeasonScore.findMany({
+            where: { bdlPlayerId: player.bdlPlayerId },
+            orderBy: { season: 'desc' },
+          });
+
+    const { blendInput, liveCounts } = await this.blendInputFor(
+      run,
+      live,
+      seasons,
+    );
+
+    // The one rank the card shows: Live Rank in season, the locked rank in
+    // the offseason, with the matching nine category scores.
+    const mode = await this.mode();
+    const lockedRow =
+      mode?.mode === 'locked'
+        ? seasons.find((s) => s.season === mode.season)
+        : undefined;
+    const shown =
+      mode?.mode === 'live' && live
+        ? {
+            mode: 'live' as const,
+            season: live.season,
+            rank: live.liveRank,
+            score: live.score,
+            gamesPlayed: live.gamesPlayed,
+            categories: zFromRow(live),
+          }
+        : lockedRow
+          ? {
+              mode: 'locked' as const,
+              season: lockedRow.season,
+              rank: lockedRow.contractRank,
+              score: lockedRow.score,
+              gamesPlayed: lockedRow.gamesPlayed,
+              categories: zFromRow(lockedRow),
+            }
+          : null;
 
     return {
       playerId: player.id,
       name: player.name,
+      shown,
       live: live
         ? {
             season: live.season,
@@ -921,7 +1136,8 @@ export class AvoraRankingsService {
         categories: zFromRow(s),
       })),
       // "Ask based on previous season" while the ask leaves out this season.
-      askUsesPreviousSeason: !liveCounts,
+      // Only in season: in the offseason the locked season is "this season".
+      askUsesPreviousSeason: mode?.mode === 'live' && !liveCounts,
       blend: {
         preset,
         label: BLEND_PRESETS[preset].label,

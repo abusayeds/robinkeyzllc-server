@@ -1,138 +1,31 @@
-// Dynamic Free Agency — the player's ask. Spec §3, as pure functions.
+// Dynamic Free Agency — the player's ask. Spec §3 as changed by V6 (PDF
+// pages 8-11), as pure functions.
 //
-//   Ask = market value × age × market temperature, then limits.
+//   Ask = pay curve(blended score) x market temperature, then capped at his
+//   max and floored at his minimum, both by years of service. Extensions
+//   leave out market temperature. Age no longer moves the dollars; it only
+//   sets how many years he asks for. The top-15 max rule is gone: the pay
+//   curve gives the top half-player per team the full 35%.
 
-import { defaultMarketValue, RankBand } from '../../rankings/rankings.rules';
-
-/** One league contract in the market snapshot, as % of the league's cap. */
-export type MarketContract = { rank: number; pctOfCap: number };
+/** Where his market value came from, as the pay curve gave it. */
+export type PayCurveValue = {
+  /** Share of the cap from the pay curve; null = unranked. */
+  pctOfCap: number | null;
+  blendedScore: number | null;
+  /** For the screens: how the value was reached. */
+  basis: string;
+  /** Under 15 games: the blend leaves out the current season. */
+  askUsesPreviousSeason: boolean;
+};
 
 export type MarketValue = {
   amount: number;
   pctOfCap: number;
-  /** "players ranked 35–45", or the fallback used. */
   basis: string;
-  fromRank: number | null;
-  toRank: number | null;
-  sample: number;
-  source: 'median' | 'defaultTable' | 'max' | 'minimum';
+  source: 'payCurve' | 'minimum';
+  blendedScore: number | null;
+  askUsesPreviousSeason: boolean;
 };
-
-/** ±5 ranks for 1–50, ±10 for 51–150, ±20 beyond. */
-export function bandWidth(rank: number) {
-  if (rank <= 50) return 5;
-  if (rank <= 150) return 10;
-  return 20;
-}
-
-/** About 5 contracts make a market. */
-export const MIN_SAMPLE = 5;
-/** How many times the band may widen (by its own width) before the table. */
-export const MAX_WIDENINGS = 3;
-
-export function median(values: number[]) {
-  if (values.length === 0) return 0;
-  const sorted = [...values].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
-}
-
-/**
- * The median salary of veterans ranked near him, as % of the cap, from the
- * league's own contracts. Thin bands widen; if still thin, the Super Admin's
- * default rank → % of cap table decides.
- */
-export function marketValue(input: {
-  rank: number | null;
-  salaryCap: number;
-  market: MarketContract[];
-  defaultTable: RankBand[];
-  maxSalary: number;
-  minimumSalary: number;
-}): MarketValue {
-  const { rank, salaryCap } = input;
-  if (rank === null) {
-    return {
-      amount: input.minimumSalary,
-      pctOfCap: (input.minimumSalary / salaryCap) * 100,
-      basis: 'Unranked: minimum track',
-      fromRank: null,
-      toRank: null,
-      sample: 0,
-      source: 'minimum',
-    };
-  }
-
-  const width = bandWidth(rank);
-  for (let widen = 0; widen <= MAX_WIDENINGS; widen += 1) {
-    const half = width * (widen + 1);
-    const fromRank = Math.max(1, rank - half);
-    const toRank = rank + half;
-    const sample = input.market.filter(
-      (c) => c.rank >= fromRank && c.rank <= toRank,
-    );
-    if (sample.length >= MIN_SAMPLE) {
-      const pct = median(sample.map((c) => c.pctOfCap));
-      return {
-        amount: Math.round((salaryCap * pct) / 100),
-        pctOfCap: pct,
-        basis: `players ranked ${fromRank}–${toRank}`,
-        fromRank,
-        toRank,
-        sample: sample.length,
-        source: 'median',
-      };
-    }
-  }
-
-  const fallback = defaultMarketValue(rank, input.defaultTable);
-  if (fallback.kind === 'max') {
-    return {
-      amount: input.maxSalary,
-      pctOfCap: (input.maxSalary / salaryCap) * 100,
-      basis: 'default table: his max',
-      fromRank: null,
-      toRank: null,
-      sample: 0,
-      source: 'max',
-    };
-  }
-  if (fallback.kind === 'minimum') {
-    return {
-      amount: input.minimumSalary,
-      pctOfCap: (input.minimumSalary / salaryCap) * 100,
-      basis: 'default table: minimum',
-      fromRank: null,
-      toRank: null,
-      sample: 0,
-      source: 'minimum',
-    };
-  }
-  return {
-    amount: Math.round((salaryCap * fallback.pct) / 100),
-    pctOfCap: fallback.pct,
-    basis: `default table: ${fallback.pct}% of the cap`,
-    fromRank: null,
-    toRank: null,
-    sample: 0,
-    source: 'defaultTable',
-  };
-}
-
-/** Age adjustment, same in every league: 31–33 −10%, 34+ −20%. */
-export function ageAdjustmentPct(
-  age: number,
-  bands: { midAge: number; midPct: number; oldAge: number; oldPct: number } = {
-    midAge: 31,
-    midPct: -10,
-    oldAge: 34,
-    oldPct: -20,
-  },
-) {
-  if (age >= bands.oldAge) return bands.oldPct;
-  if (age >= bands.midAge) return bands.midPct;
-  return 0;
-}
 
 export type Temperature = 'hot' | 'normal' | 'cold';
 
@@ -173,75 +66,53 @@ export const roundTo100k = (value: number) =>
   Math.round(value / 100_000) * 100_000;
 
 export type AskInput = {
-  rank: number | null;
-  age: number;
+  value: PayCurveValue;
   salaryCap: number;
-  market: MarketContract[];
-  defaultTable: RankBand[];
   maxSalary: number;
   minimumSalary: number;
   /** 0 for extensions and the own free agent window (not known yet). */
   temperaturePct: number;
   temperature: Temperature | null;
-  /** Unranked extension candidates ask their current salary. */
-  currentSalary?: number | null;
   forExtension?: boolean;
-  /** §18 tunable age cuts (default 31–33 −10%, 34+ −20%). */
-  ageBands?: { midAge: number; midPct: number; oldAge: number; oldPct: number };
 };
 
 export type Ask = {
   ask: number;
-  isTop15: boolean;
   minimumTrack: boolean;
   market: MarketValue;
-  agePct: number;
   temperaturePct: number;
   temperature: Temperature | null;
   /** The limit that bound the ask, if any. */
-  limitedBy: 'top15Max' | 'max' | 'minimum' | null;
+  limitedBy: 'max' | 'minimum' | null;
 };
 
 export function computeAsk(input: AskInput): Ask {
-  const isTop15 = input.rank !== null && input.rank <= 15;
-  const market = marketValue(input);
-  const agePct = ageAdjustmentPct(input.age, input.ageBands);
+  const { value, salaryCap } = input;
+  const temperaturePct = input.forExtension ? 0 : input.temperaturePct;
+  const temperature = input.forExtension ? null : input.temperature;
 
-  if (input.rank === null) {
-    // Unranked: minimum track in free agency; an extension candidate asks
-    // his current salary, never below the minimum.
-    const ask =
-      input.forExtension && input.currentSalary
-        ? Math.max(input.minimumSalary, input.currentSalary)
-        : input.minimumSalary;
+  if (value.pctOfCap === null || salaryCap <= 0) {
+    // V6 rule 14: an unranked player asks his minimum, in free agency and
+    // for an extension alike.
     return {
-      ask,
-      isTop15: false,
+      ask: input.minimumSalary,
       minimumTrack: !input.forExtension,
-      market,
-      agePct: 0,
+      market: {
+        amount: input.minimumSalary,
+        pctOfCap: salaryCap > 0 ? (input.minimumSalary / salaryCap) * 100 : 0,
+        basis: value.basis,
+        source: 'minimum',
+        blendedScore: null,
+        askUsesPreviousSeason: value.askUsesPreviousSeason,
+      },
       temperaturePct: 0,
-      temperature: input.temperature,
-      limitedBy: ask === input.minimumSalary ? 'minimum' : null,
+      temperature,
+      limitedBy: 'minimum',
     };
   }
 
-  if (isTop15) {
-    return {
-      ask: input.maxSalary,
-      isTop15,
-      minimumTrack: false,
-      market,
-      agePct,
-      temperaturePct: input.temperaturePct,
-      temperature: input.temperature,
-      limitedBy: 'top15Max',
-    };
-  }
-
-  const raw =
-    market.amount * (1 + agePct / 100) * (1 + input.temperaturePct / 100);
-  let ask = roundTo100k(raw);
+  const amount = Math.round((salaryCap * value.pctOfCap) / 100);
+  let ask = roundTo100k(amount * (1 + temperaturePct / 100));
   let limitedBy: Ask['limitedBy'] = null;
   if (ask >= input.maxSalary) {
     ask = input.maxSalary;
@@ -253,12 +124,17 @@ export function computeAsk(input: AskInput): Ask {
   }
   return {
     ask,
-    isTop15,
-    minimumTrack: ask === input.minimumSalary,
-    market,
-    agePct,
-    temperaturePct: input.temperaturePct,
-    temperature: input.temperature,
+    minimumTrack: !input.forExtension && ask === input.minimumSalary,
+    market: {
+      amount,
+      pctOfCap: value.pctOfCap,
+      basis: value.basis,
+      source: 'payCurve',
+      blendedScore: value.blendedScore,
+      askUsesPreviousSeason: value.askUsesPreviousSeason,
+    },
+    temperaturePct,
+    temperature,
     limitedBy,
   };
 }

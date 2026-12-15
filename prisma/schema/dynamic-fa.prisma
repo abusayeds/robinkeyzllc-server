@@ -34,6 +34,10 @@ model DfaMarket {
   complianceDoneAt DateTime? // Oct 6: unsigned QO players signed their QO
   optionsDoneAt    DateTime? // option deadline: player agent decided options
 
+  // V6: the league's season blend preset, locked when the own free agent
+  // window opens. Null until then (the league setting is read live).
+  blendPreset SeasonBlendPreset?
+
   // §15 Pause free agency. While paused every clock stops; on resume every
   // deadline moves forward by the paused time.
   pausedAt      DateTime?
@@ -301,7 +305,8 @@ model DfaTeamStrength {
   computedOn     DateTime @db.Date
   standingsScore Float?
   rosterScore    Float
-  rosterAvgRank  Float
+  // V6: the average Avora score of his top 10 (was the average imported rank).
+  rosterAvgScore Float
   strength       Float
   place          Int
   tier           DfaTier

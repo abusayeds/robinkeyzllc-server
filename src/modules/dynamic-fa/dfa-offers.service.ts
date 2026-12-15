@@ -117,6 +117,14 @@ export const FUNDING_LABEL: Record<DfaFunding, string> = {
   disabledPlayerException: 'Disabled Player Exception',
 };
 
+/** Sources that hard-cap the team at an apron for the league year. */
+const HARD_CAP_APRON: Partial<Record<DfaFunding, 'first' | 'second'>> = {
+  nonTaxpayerMle: 'first',
+  biAnnual: 'first',
+  signAndTrade: 'first',
+  taxpayerMle: 'second',
+};
+
 /** Everything one team's offer to one player is checked against. */
 export type Situation = Awaited<ReturnType<DfaOffersService['situation']>>;
 
@@ -357,20 +365,57 @@ export class DfaOffersService {
       year1Cap: number | null;
       available: boolean;
       why: string | null;
+      /** V6 (page 20): what a deal through this source looks like. */
+      minYears: number;
+      maxYears: number;
+      maxRaisePct: number;
+      hardCap: { apron: 'first' | 'second'; amount: number } | null;
     }[] = [];
+    const isOfferSheet = s.profile.isRestricted && !s.isHome;
+    const dealKind: DealKind =
+      s.kind === DfaOfferKind.ownWindow ? 'ownFreeAgentWindow' : 'freeAgency';
     const push = (
       funding: DfaFunding,
       available: boolean,
       why: string | null,
       cap: number | null,
-    ) =>
+    ) => {
+      const kind: ContractKind =
+        funding === DfaFunding.minimum ? 'veteranMinimum' : 'standard';
+      const length = lengthLimits({
+        dealKind,
+        funding: funding as Funding,
+        contractKind: kind,
+        ownTeam: s.isHome,
+        bird: funding === DfaFunding.birdRights ? bird : 'none',
+        isOfferSheet,
+      });
+      const apron = HARD_CAP_APRON[funding] ?? null;
+      const apronAmount =
+        apron === 'first'
+          ? s.position.cap.firstApron
+          : apron === 'second'
+            ? s.position.cap.secondApron
+            : null;
       out.push({
         funding,
         label: FUNDING_LABEL[funding],
         year1Cap: cap,
         available,
         why,
+        minYears: length.min,
+        maxYears: length.max,
+        maxRaisePct: maxChangePct({
+          funding: funding as Funding,
+          contractKind: kind,
+          dealKind,
+        }),
+        hardCap:
+          apron && apronAmount !== null && apronAmount !== undefined
+            ? { apron, amount: apronAmount }
+            : null,
       });
+    };
 
     const room = fundingYear1Cap(
       'capSpace',
@@ -381,7 +426,11 @@ export class DfaOffersService {
     push(
       DfaFunding.capSpace,
       (room ?? 0) > 0,
-      (room ?? 0) > 0 ? null : 'No cap room left.',
+      (room ?? 0) > 0
+        ? null
+        : s.position.tier === 'belowCap'
+          ? 'No cap room left.'
+          : 'You are over the cap.',
       room,
     );
 
@@ -412,6 +461,14 @@ export class DfaOffersService {
           }),
         );
       }
+    } else if (!s.isHome && s.facts.status === LeaguePlayerStatus.rightsHeld) {
+      // V6 (page 20): shown greyed so the owner sees why it isn't there.
+      push(
+        DfaFunding.birdRights,
+        false,
+        'Only his current team can use these.',
+        null,
+      );
     }
 
     for (const f of [
@@ -421,7 +478,10 @@ export class DfaOffersService {
       'biAnnual',
     ] as const) {
       const amount = s.position.exceptions[f];
-      if (amount === null) continue;
+      if (amount === null) {
+        push(DfaFunding[f], false, this.exceptionBlocked(s, f), null);
+        continue;
+      }
       const cap = fundingYear1Cap(
         f,
         fp,
@@ -464,6 +524,31 @@ export class DfaOffersService {
       push(DfaFunding.signAndTrade, true, null, this.maxFor(s, true));
     }
     return out;
+  }
+
+  /** Why a team can't use this exception at all (V6 page 20 greyed card). */
+  private exceptionBlocked(
+    s: Situation,
+    f: 'nonTaxpayerMle' | 'taxpayerMle' | 'roomMle' | 'biAnnual',
+  ): string {
+    const p = s.position;
+    if (f === 'roomMle')
+      return 'Only for teams under the cap, or that used cap room.';
+    if (p.usedCapRoomThisSeason)
+      return 'You used cap room this season, which gives this up.';
+    if (p.tier === 'belowCap')
+      return 'You are under the cap: use cap room or the Room Exception.';
+    if (p.tier === 'capNotSet') return 'The salary cap isn’t set yet.';
+    if (
+      p.isRepeatTaxpayer &&
+      (p.tier === 'luxuryTax' ||
+        p.tier === 'firstApron' ||
+        p.tier === 'secondApron')
+    )
+      return 'A repeat taxpayer over the tax line can’t use it.';
+    if (p.tier === 'secondApron') return 'You are over the second apron.';
+    if (p.tier === 'firstApron') return 'You are over the first apron.';
+    return 'Your team can’t use it right now.';
   }
 
   maxFor(s: Situation, signAndTrade: boolean) {
@@ -701,9 +786,11 @@ export class DfaOffersService {
         input.groupId ?? null,
       );
       const opt = fundingOpts.find((o) => o.funding === input.funding);
-      if (!opt)
+      if (!opt || !opt.available)
         problems.push(
-          `${FUNDING_LABEL[input.funding]} isn’t available to your team for this player.`,
+          opt?.why
+            ? `${FUNDING_LABEL[input.funding]}: ${opt.why}`
+            : `${FUNDING_LABEL[input.funding]} isn’t available to your team for this player.`,
         );
     } else {
       const fp = this.fundingPosition(s.position);
@@ -941,6 +1028,17 @@ export class DfaOffersService {
       },
     });
     const rank = s.profile.rank;
+    // V6 (page 20) top card: his position and the market temperature.
+    const [lp, market] = await Promise.all([
+      this.prisma.leaguePlayer.findUnique({
+        where: { id: leaguePlayerId },
+        select: { player: { select: { position: true } } },
+      }),
+      this.prisma.dfaMarket.findFirst({
+        where: { leagueId, seasonStartYear: s.clock.seasonStartYear },
+        select: { temperature: true, temperaturePct: true },
+      }),
+    ]);
     return {
       kind: s.kind,
       mode,
@@ -968,6 +1066,11 @@ export class DfaOffersService {
           : { low: s.profile.rangeLow, high: s.profile.rangeHigh },
         rangeAtLength: own ? null : range,
         breakdown: this.breakdown(s),
+        position: lp?.player.position ?? null,
+      },
+      market: {
+        temperature: market?.temperature ?? null,
+        temperaturePct: market?.temperaturePct ?? 0,
       },
       team: {
         teamId,
@@ -2072,6 +2175,8 @@ export class DfaOffersService {
       restOfRoster: number;
       thisDeal: number;
       teamTotal: number;
+      /** V6 (page 20): room under the tax line; cap holds don't count. */
+      taxRoom: number;
       projected: boolean;
       lines: {
         cap: number;
@@ -2105,6 +2210,7 @@ export class DfaOffersService {
         restOfRoster: rest,
         thisDeal: deal,
         teamTotal: total,
+        taxRoom: cap.luxuryTax - (total - holds),
         projected: i > 0,
         lines: {
           cap: cap.salaryCap,
@@ -2185,6 +2291,8 @@ export class DfaOffersService {
       restOfRoster: number;
       thisDeal: number;
       teamTotal: number;
+      /** V6 (page 20): room under the tax line; cap holds don't count. */
+      taxRoom: number;
       projected: boolean;
       lines: {
         cap: number;
@@ -2203,6 +2311,7 @@ export class DfaOffersService {
         restOfRoster: rest,
         thisDeal: salaries[i],
         teamTotal: total,
+        taxRoom: cap.luxuryTax - total,
         projected: true,
         lines: {
           cap: cap.salaryCap,

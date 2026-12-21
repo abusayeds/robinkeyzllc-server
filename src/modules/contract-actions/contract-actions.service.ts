@@ -157,6 +157,7 @@ export class ContractActionsService {
             qualifyingOfferAmount: true,
             draftRound: true,
             draftPick: true,
+            endsAt: true,
             years: {
               orderBy: { seasonStartYear: 'asc' },
               select: {
@@ -301,6 +302,7 @@ export class ContractActionsService {
     qualifyingOfferAmount: number | null;
     draftRound: number | null;
     draftPick: number | null;
+    endsAt?: Date | null;
     years: {
       seasonStartYear: number;
       salary: number;

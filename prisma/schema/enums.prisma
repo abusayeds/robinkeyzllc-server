@@ -153,6 +153,8 @@ enum CalendarKey {
   // start of the fantasy playoffs (free agency closes by default).
   complianceDeadline
   playoffsStart
+  // V6 5.1: the first day 10-day contracts can be signed (default Jan 5).
+  tenDayContractsOpen
 }
 
 enum LeagueInviteStatus {
@@ -193,6 +195,8 @@ enum ContractType {
   twoWay
   nonGuaranteed
   partiallyGuaranteed
+  // V6 5.1 (pages 12–13): 10 calendar days, prorated minimum, Veteran Minimum.
+  tenDay
 }
 
 enum SignedVia {
@@ -417,6 +421,8 @@ enum TaxSeasonSource {
 enum DeadMoneyKind {
   waiver
   repeaterCharge
+  // V6 5.1: an ended 10-day contract's pay stays on that season's books.
+  tenDay
 }
 
 // V6 — which cap hold rule produced a hold's amount (Rule 10.12, client

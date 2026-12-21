@@ -323,6 +323,8 @@ export type Candidate = {
   teamId: number;
   value: number;
   twoWay: boolean;
+  /** V6 5.1: any standard contract offer beats a 10-day offer. */
+  tenDay?: boolean;
   tier: Tier;
   strength: number;
   tieBreak: number; // locked per player and team
@@ -331,7 +333,8 @@ export type Candidate = {
 /**
  * The offer he takes among those that clear his floor, or null.
  *
- * - A standard contract always beats a two-way offer.
+ * - A standard contract always beats a two-way offer, and (V6 5.1) any
+ *   standard contract offer beats a 10-day offer.
  * - A title chaser considers contender offers first and takes the best that
  *   clears his floor (which may drop to the minimum for a contender).
  * - Ties: highest value by any amount; then the stronger team by exact
@@ -350,8 +353,10 @@ export function pickBest(
 
   const choose = (list: Candidate[], floorFor: (c: Candidate) => number) => {
     const clearing = list.filter((c) => c.value >= floorFor(c));
-    const standard = clearing.filter((c) => !c.twoWay);
-    return best(standard.length > 0 ? standard : clearing);
+    const standard = clearing.filter((c) => !c.twoWay && !c.tenDay);
+    if (standard.length > 0) return best(standard);
+    const tenDay = clearing.filter((c) => c.tenDay);
+    return best(tenDay.length > 0 ? tenDay : clearing);
   };
 
   if (opts.titleChaser) {

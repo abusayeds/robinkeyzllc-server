@@ -108,7 +108,8 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     key: CalendarKey.complianceDeadline,
     title: 'Final Roster / Cap Compliance Deadline',
     phase: CalendarPhase.roster,
-    description: 'All teams must be in full roster and salary cap compliance. Restricted free agents still unsigned sign their qualifying offer automatically.',
+    description:
+      'All teams must be in full roster and salary cap compliance. Restricted free agents still unsigned sign their qualifying offer automatically.',
     month: 10,
     day: 6,
     yearOffset: 0,
@@ -117,7 +118,8 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     key: CalendarKey.veteranExtensionDeadline,
     title: 'Veteran Contract Extension Deadline',
     phase: CalendarPhase.contracts,
-    description: 'Veteran extensions follow the NBA timing rule: a player with 2+ years left can extend only in the offseason, through today; a player in his final contract year can extend any time until the new league year.',
+    description:
+      'Veteran extensions follow the NBA timing rule: a player with 2+ years left can extend only in the offseason, through today; a player in his final contract year can extend any time until the new league year.',
     month: 10,
     day: 19,
     yearOffset: 0,
@@ -148,6 +150,17 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     month: 12,
     day: 15,
     yearOffset: 0,
+  },
+  {
+    // V6 5.1 (page 12): the first day a team can sign a 10-day contract.
+    key: CalendarKey.tenDayContractsOpen,
+    title: '10-Day Contracts Open',
+    phase: CalendarPhase.contracts,
+    description:
+      'Teams can sign free agents to 10-day contracts from today, until 10 days before free agency closes.',
+    month: 1,
+    day: 5,
+    yearOffset: 1,
   },
   {
     title: 'Contract Guarantee Deadline',

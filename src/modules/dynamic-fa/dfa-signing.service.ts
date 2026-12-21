@@ -3,6 +3,7 @@ import {
   ContractOptionType,
   ContractSource,
   ContractType,
+  DeadMoneyKind,
   DfaFunding,
   DfaOfferKind,
   DfaOfferStatus,
@@ -25,9 +26,13 @@ import {
   AGREED_STATUSES,
   DAY,
   DfaContextService,
+  etDay,
+  etMidnight,
   LeagueClock,
+  LIVE_STATUSES,
   TeamPosition,
 } from './dfa-context.service';
+import { DfaMarketService } from './dfa-market.service';
 import { DfaNotifyService } from './dfa-notify.service';
 import { DfaOffersService } from './dfa-offers.service';
 import { FUNDING_LABEL } from './dfa-offers.service';
@@ -38,6 +43,7 @@ import {
   tradeableFrom,
 } from './engine/negotiation';
 import { money, proratedYear1, shortMoney } from './engine/salary';
+import { TEN_DAY_LENGTH_DAYS } from './engine/ten-day';
 
 type Tx = Prisma.TransactionClient;
 
@@ -115,6 +121,7 @@ export class DfaSigningService {
     private readonly news: NewsPublisher,
     private readonly notify: DfaNotifyService,
     private readonly offers: DfaOffersService,
+    private readonly market: DfaMarketService,
   ) {}
 
   // -------------------------------------------------------------------------
@@ -437,7 +444,10 @@ export class DfaSigningService {
           throughSeasonStartYear:
             clock.seasonStartYear + offer.salaries.length - 1,
         },
-        summary: `${offer.salaries.length} year${offer.salaries.length === 1 ? '' : 's'}, ${shortMoney(offer.salaries.reduce((s, v) => s + v, 0))}${offer.twoWay ? ' (two-way)' : ''}, ${FUNDING_LABEL[offer.funding].toLowerCase()}.`,
+        summary:
+          offer.contractType === ContractType.tenDay
+            ? `10-day contract, ${shortMoney(offer.salaries[0] ?? 0)}, veteran minimum.`
+            : `${offer.salaries.length} year${offer.salaries.length === 1 ? '' : 's'}, ${shortMoney(offer.salaries.reduce((s, v) => s + v, 0))}${offer.twoWay ? ' (two-way)' : ''}, ${FUNDING_LABEL[offer.funding].toLowerCase()}.`,
       });
       return id;
     });
@@ -515,6 +525,9 @@ export class DfaSigningService {
   ) {
     const season = clock.seasonStartYear;
     const inSeason = now >= clock.inSeasonAt;
+    // V6 5.1: a 10-day deal already pays its prorated minimum, so it isn't
+    // prorated again; it ends at midnight ET after its 10th day.
+    const tenDay = offer.contractType === ContractType.tenDay;
     let dpeId: number | null = null;
     if (offer.funding === DfaFunding.disabledPlayerException) {
       const pick = await this.dpe.pickForSigning(
@@ -549,6 +562,11 @@ export class DfaSigningService {
         signedSeasonStartYear: season,
         startSeasonStartYear: season,
         endSeasonStartYear: season + last,
+        endsAt: tenDay
+          ? etMidnight(
+              new Date(etDay(now).getTime() + TEN_DAY_LENGTH_DAYS * DAY),
+            )
+          : null,
         years: {
           create: offer.salaries.map((salary, i) => {
             const g = offer.guarantees[i] ?? 'full';
@@ -563,7 +581,7 @@ export class DfaSigningService {
                 : null;
             const capHit = offer.twoWay
               ? 0
-              : i === 0 && inSeason
+              : i === 0 && inSeason && !tenDay
                 ? proratedYear1(
                     salary,
                     now,
@@ -626,6 +644,210 @@ export class DfaSigningService {
       where: { leaguePlayerId: offer.leaguePlayerId },
     });
     return created.id;
+  }
+
+  // -------------------------------------------------------------------------
+  // V6 5.1: 10-day contracts end
+  // -------------------------------------------------------------------------
+
+  /**
+   * A team ends its own 10-day contract early, to open the roster spot for a
+   * signing, trade or waiver claim. Its owner or the commissioner.
+   */
+  async releaseTenDay(leagueId: number, contractId: number, userId: number) {
+    const contract = await this.prisma.contract.findFirst({
+      where: {
+        id: contractId,
+        leagueId,
+        contractType: ContractType.tenDay,
+        isActive: true,
+      },
+      select: { teamId: true },
+    });
+    if (!contract) {
+      throw new AppError(
+        HttpStatus.NOT_FOUND,
+        'No active 10-day contract found.',
+      );
+    }
+    if (!(await this.offers.isCommissioner(leagueId, userId))) {
+      await this.offers.assertTeamMember(leagueId, contract.teamId, userId);
+    }
+    const now = new Date();
+    const clock = await this.ctx.clock(leagueId, now);
+    return this.endTenDay(clock, contractId, now, 'released');
+  }
+
+  /** Ends every 10-day contract in this league whose 10 days are up. */
+  async expireTenDays(clock: LeagueClock, now = new Date()) {
+    const due = await this.prisma.contract.findMany({
+      where: {
+        leagueId: clock.leagueId,
+        contractType: ContractType.tenDay,
+        isActive: true,
+        endsAt: { lte: now },
+      },
+      select: { id: true },
+    });
+    for (const c of due) {
+      // One that fails must not hold up the rest of the league's tick.
+      try {
+        await this.endTenDay(clock, c.id, now, 'expired');
+      } catch (error) {
+        this.logger.warn(
+          `10-day contract ${c.id} could not be ended: ${(error as Error).message}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Ends a 10-day contract: his 10-day pay stays on that season's books
+   * (it counts against the cap and tax), and he returns to free agency on
+   * the minimum track. 'released' is the team ending it early to open the
+   * roster spot.
+   */
+  async endTenDay(
+    clock: LeagueClock,
+    contractId: number,
+    now: Date,
+    reason: 'expired' | 'released',
+  ) {
+    const contract = await this.prisma.contract.findFirst({
+      where: {
+        id: contractId,
+        leagueId: clock.leagueId,
+        contractType: ContractType.tenDay,
+        isActive: true,
+      },
+      include: {
+        years: { orderBy: { seasonStartYear: 'asc' } },
+        leaguePlayer: {
+          select: {
+            id: true,
+            playerId: true,
+            player: { select: { name: true } },
+          },
+        },
+      },
+    });
+    if (!contract) {
+      throw new AppError(
+        HttpStatus.NOT_FOUND,
+        'No active 10-day contract found.',
+      );
+    }
+    const year = contract.years[0];
+    const name = contract.leaguePlayer.player.name;
+    const marketRow = await this.ctx.market(
+      clock.leagueId,
+      clock.seasonStartYear,
+    );
+    await this.prisma.$transaction(async (tx) => {
+      await tx.contract.update({
+        where: { id: contract.id },
+        data: {
+          isActive: false,
+          endsAt: reason === 'released' ? now : contract.endsAt,
+        },
+      });
+      if (year && year.capHit > 0) {
+        // One dead money row per player, team and season: a second 10-day
+        // deal with the same team adds to it.
+        await tx.deadMoney.upsert({
+          where: {
+            leagueId_teamId_playerId_seasonStartYear: {
+              leagueId: contract.leagueId,
+              teamId: contract.teamId,
+              playerId: contract.leaguePlayer.playerId,
+              seasonStartYear: year.seasonStartYear,
+            },
+          },
+          create: {
+            leagueId: contract.leagueId,
+            teamId: contract.teamId,
+            playerId: contract.leaguePlayer.playerId,
+            seasonStartYear: year.seasonStartYear,
+            amount: year.capHit,
+            kind: DeadMoneyKind.tenDay,
+          },
+          update: { amount: { increment: year.capHit } },
+        });
+      }
+      await tx.leaguePlayer.update({
+        where: { id: contract.leaguePlayerId },
+        data: {
+          status: LeaguePlayerStatus.freeAgent,
+          teamId: null,
+          slotType: RosterSlotType.standard,
+          tradeBlockedUntil: null,
+          tradeBlockReason: null,
+        },
+      });
+      // Back on this season's market: fresh clocks, and every team (his
+      // 10-day team included) can make him a new offer.
+      const profile = await tx.dfaProfile.findUnique({
+        where: {
+          marketId_leaguePlayerId: {
+            marketId: marketRow.id,
+            leaguePlayerId: contract.leaguePlayerId,
+          },
+        },
+        select: { id: true },
+      });
+      if (profile) {
+        await tx.dfaProfile.update({
+          where: { id: profile.id },
+          data: {
+            status: DfaProfileStatus.onMarket,
+            chosenOfferId: null,
+            decidedAt: null,
+            decisionNote: null,
+            decisionAt: null,
+            nearingAlertAt: null,
+            clockEndsAt: null,
+          },
+        });
+        await tx.dfaOffer.updateMany({
+          where: {
+            profileId: profile.id,
+            kind: DfaOfferKind.freeAgency,
+            status: { notIn: LIVE_STATUSES },
+          },
+          data: { offersUsed: 0, finalUsed: false },
+        });
+        await tx.dfaOffer.updateMany({
+          where: { profileId: profile.id, contractId: contract.id },
+          data: {
+            status: DfaOfferStatus.voided,
+            closedReason:
+              reason === 'released'
+                ? '10-day contract ended early by the team.'
+                : '10-day contract ended.',
+          },
+        });
+      }
+    });
+    const profileRow = await this.prisma.dfaProfile.findUnique({
+      where: {
+        marketId_leaguePlayerId: {
+          marketId: marketRow.id,
+          leaguePlayerId: contract.leaguePlayerId,
+        },
+      },
+      select: { id: true },
+    });
+    if (profileRow) await this.market.toMinimumTrack(profileRow.id);
+    await this.notify.teams(
+      clock.leagueId,
+      [contract.teamId],
+      reason === 'released' ? '10-day contract ended' : '10-day contract over',
+      reason === 'released'
+        ? `You ended ${name}'s 10-day contract. He is a free agent again.`
+        : `${name}'s 10-day contract is over. He is a free agent again.`,
+      '/my-team/contracts',
+    );
+    return { ended: true, leaguePlayerId: contract.leaguePlayerId };
   }
 
   // -------------------------------------------------------------------------

@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsEnum,
+  IsIn,
   IsInt,
   IsISO8601,
   IsOptional,
@@ -49,8 +50,12 @@ export class SubmitOfferDto {
   @Max(8)
   raisePct?: number;
 
+  // V6 5.1: 10-day contracts are offered through Dynamic Free Agency only.
   @IsOptional()
   @IsEnum(ContractType)
+  @IsIn(Object.values(ContractType).filter((t) => t !== ContractType.tenDay), {
+    message: 'A 10-day contract is offered from the free agency offer screen.',
+  })
   contractType?: ContractType;
 
   @IsOptional()

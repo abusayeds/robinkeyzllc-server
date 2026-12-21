@@ -19,6 +19,7 @@ import type { ActionState } from '../dpe/dpe.rules';
 
 export type ActionKey =
   | 'waive'
+  | 'endTenDay'
   | 'trade'
   | 'tradeBlock'
   | 'extension'
@@ -34,6 +35,7 @@ export type ActionKey =
 /** The order the client's table lists them in (PDF page 7). */
 export const ACTION_ORDER: ActionKey[] = [
   'waive',
+  'endTenDay',
   'trade',
   'tradeBlock',
   'extension',
@@ -76,6 +78,8 @@ export type ContractView = {
   qualifyingOfferAmount: number | null;
   draftRound: number | null;
   draftPick: number | null;
+  /** V6 5.1: when a 10-day contract ends. */
+  endsAt?: Date | null;
   years: {
     seasonStartYear: number;
     salary: number;
@@ -146,6 +150,22 @@ export function waiveAction(p: PlayerView): MenuAction | null {
   // year. A free agent who is only a cap hold has nothing to waive.
   if (!underContract(p)) return null;
   return shown('waive', 'Waive');
+}
+
+// ------------------------------------------------- V6 5.1 End 10-day contract
+/**
+ * A 10-day contract ends on its own; the team can end it early to open the
+ * roster spot. It takes Waive's place, and nothing else applies to it.
+ */
+export const isTenDay = (p: PlayerView) =>
+  underContract(p) && p.contract?.contractType === 'tenDay';
+
+export function endTenDayAction(p: PlayerView): MenuAction | null {
+  if (!isTenDay(p)) return null;
+  return shown('endTenDay', 'End 10-Day Contract', {
+    contractId: p.contract!.id,
+    endsAt: p.contract!.endsAt ?? null,
+  });
 }
 
 // ---------------------------------------------------------------- 3.3 Trade
@@ -529,6 +549,7 @@ export function menuFor(
     holdAmount: number | null;
   },
 ): MenuAction[] {
+  if (isTenDay(p)) return [endTenDayAction(p)!];
   const all: (MenuAction | null)[] = [
     waiveAction(p),
     tradeAction(p, year, dates, now),

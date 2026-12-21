@@ -99,6 +99,8 @@ export class DfaJobsService {
     const market = await this.ctx.market(leagueId, clock.seasonStartYear);
 
     await this.reminders(clock, now);
+    // V6 5.1: a 10-day contract ends on time, paused market or not.
+    await this.signing.expireTenDays(clock, now);
     if (clock.paused) return;
 
     // Extensions run all year (final-year veterans until the new league year).

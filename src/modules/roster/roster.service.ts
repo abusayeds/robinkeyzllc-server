@@ -41,6 +41,7 @@ const ROSTER_SELECT = {
       startSeasonStartYear: true,
       endSeasonStartYear: true,
       rfaOnExpiry: true,
+      endsAt: true,
       years: {
         select: {
           seasonStartYear: true,
@@ -539,6 +540,8 @@ export class RosterService {
             years:
               contract.endSeasonStartYear - contract.startSeasonStartYear + 1,
             rfaOnExpiry: contract.rfaOnExpiry,
+            // V6 (page 13): a 10-day contract ends on this day.
+            endsAt: contract.endsAt,
             seasons: contract.years,
           }
         : null,

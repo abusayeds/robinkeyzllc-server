@@ -18,6 +18,7 @@ import { DpeService } from '../dpe/dpe.service';
 import { birdRightsOf } from '../free-agency/free-agency.rules';
 import {
   DfaContextService,
+  etMidnight,
   HOUR,
   LeagueClock,
   LIVE_STATUSES,
@@ -61,6 +62,14 @@ import {
   type Shape,
 } from './engine/salary';
 import { offerValue, visibleOfferValue, type Tier } from './engine/scoring';
+import {
+  seasonDays,
+  TEN_DAY_CLOCK_HOURS,
+  TEN_DAY_LENGTH_DAYS,
+  TEN_DAY_LIMIT_PER_TEAM,
+  tenDayPay,
+  tenDayWindow,
+} from './engine/ten-day';
 
 export type OfferInput = {
   leaguePlayerId: number;
@@ -92,6 +101,8 @@ const ENGINE_KIND: Record<ContractType, ContractKind> = {
   veteranMinimum: 'veteranMinimum',
   rookieScale: 'rookieScale',
   twoWay: 'twoWay',
+  // A 10-day deal is signed with the Veteran Minimum exception.
+  tenDay: 'veteranMinimum',
 };
 
 /** Contract types an owner can offer a free agent (rookie scale is drafted). */
@@ -102,6 +113,7 @@ const OFFERABLE: ContractType[] = [
   ContractType.partiallyGuaranteed,
   ContractType.veteranMinimum,
   ContractType.twoWay,
+  ContractType.tenDay,
 ];
 
 export const FUNDING_LABEL: Record<DfaFunding, string> = {
@@ -636,6 +648,44 @@ export class DfaOffersService {
   }
 
   /**
+   * V6 5.1: whether this team can offer him a 10-day contract now, what it
+   * pays, and how many it has already signed him to this season.
+   */
+  async tenDayFor(s: Situation) {
+    const opensAt = etMidnight(s.clock.dates.tenDayContractsOpen.start);
+    const window = tenDayWindow(s.now, opensAt, s.clock.closesAt);
+    const pay = tenDayPay(
+      s.profile.minSalary,
+      seasonDays(s.clock.inSeasonAt, s.clock.seasonEndAt),
+    );
+    const signedWithTeam = await this.prisma.contract.count({
+      where: {
+        leagueId: s.clock.leagueId,
+        leaguePlayerId: s.profile.leaguePlayerId,
+        teamId: s.position.teamId,
+        contractType: ContractType.tenDay,
+        signedSeasonStartYear: s.clock.seasonStartYear,
+      },
+    });
+    let why = window.why;
+    if (!why && s.mode !== 'inSeason')
+      why = '10-day contracts are signed during the regular season.';
+    if (!why && signedWithTeam >= TEN_DAY_LIMIT_PER_TEAM)
+      why =
+        'He has signed two 10-day contracts with your team this season: sign him to a standard contract covering at least the rest of the season, or let him go.';
+    return {
+      available: !why,
+      why,
+      pay,
+      days: TEN_DAY_LENGTH_DAYS,
+      opensAt,
+      lastDayAt: window.lastDayAt,
+      signedWithTeam,
+      limit: TEN_DAY_LIMIT_PER_TEAM,
+    };
+  }
+
+  /**
    * All problems with an offer, in the order the screen lists them. An empty
    * list means it can be sent (apart from the route switch, returned apart).
    */
@@ -648,6 +698,25 @@ export class DfaOffersService {
 
     if (!OFFERABLE.includes(input.contractType)) {
       problems.push('That contract type can’t be offered to a free agent.');
+    }
+    const tenDay = input.contractType === ContractType.tenDay;
+    if (tenDay) {
+      const t = await this.tenDayFor(s);
+      if (t.why) problems.push(t.why);
+      if (input.funding !== DfaFunding.minimum)
+        problems.push(
+          'A 10-day contract is signed with the Veteran Minimum exception.',
+        );
+      if (years !== 1)
+        problems.push('A 10-day contract is one deal, not years.');
+      else if (input.salaries[0] !== t.pay)
+        problems.push(
+          `A 10-day contract pays his prorated minimum: ${money(t.pay)}.`,
+        );
+      if (input.playerOption || input.teamOption)
+        problems.push('A 10-day contract has no options.');
+      if (input.groupId || input.newGroup)
+        problems.push('10-day offers can’t be in an either/or group.');
     }
     if (
       input.contractType === ContractType.supermax &&
@@ -676,8 +745,9 @@ export class DfaOffersService {
       }
     }
     if (
-      input.funding === DfaFunding.minimum ||
-      input.contractType === ContractType.veteranMinimum
+      !tenDay &&
+      (input.funding === DfaFunding.minimum ||
+        input.contractType === ContractType.veteranMinimum)
     ) {
       if (!twoWay) {
         const mins = await this.minimumSalaries(s, Math.min(2, years));
@@ -1113,6 +1183,8 @@ export class DfaOffersService {
         finalAvailable: this.finalAvailable(s),
         barred: s.profile.barredTeamIds.includes(teamId),
       },
+      // V6 5.1: the "10-Day" contract type on the offer screen.
+      tenDay: await this.tenDayFor(s),
       myOffer: s.existing ? this.ownView(s.existing) : null,
       previousOffers: await this.previousOffers({
         leagueId,
@@ -1604,9 +1676,13 @@ export class DfaOffersService {
         (mode === 'inSeason' || (s.profile.minimumTrack && mode === 'open')) &&
         !s.profile.clockEndsAt;
       if (clockRuns) {
+        // V6 5.1: when the first offer is a 10-day offer, he decides in 12
+        // hours instead of 24; every offer in those hours still counts.
+        const hours =
+          input.contractType === ContractType.tenDay ? TEN_DAY_CLOCK_HOURS : 24;
         await tx.dfaProfile.update({
           where: { id: s.profile.id },
-          data: { clockEndsAt: new Date(now.getTime() + 24 * HOUR) },
+          data: { clockEndsAt: new Date(now.getTime() + hours * HOUR) },
         });
       }
       return row;
@@ -2149,7 +2225,13 @@ export class DfaOffersService {
               Math.round(s.profile.rangeHigh / (1 + lengthAdj / 100)),
             ),
       checklist: this.checklist(s, salaries.length, !!input.playerOption),
-      capImpact: await this.capImpact(s, salaries, twoWay, input.funding),
+      capImpact: await this.capImpact(
+        s,
+        salaries,
+        twoWay,
+        input.funding,
+        input.contractType === ContractType.tenDay,
+      ),
     };
   }
 
@@ -2163,7 +2245,11 @@ export class DfaOffersService {
     salaries: number[],
     twoWay: boolean,
     funding: DfaFunding | null = null,
+    tenDay = false,
   ) {
+    // V6 5.1: a 10-day deal already pays a prorated minimum, so it is
+    // never prorated again.
+    const prorate = s.mode === 'inSeason' && !twoWay && !tenDay;
     const seasons = salaries.map((_, i) => s.clock.seasonStartYear + i);
     const committed = await this.ctx.seasonsCommitted(
       s.clock.leagueId,
@@ -2197,7 +2283,7 @@ export class DfaOffersService {
         holds +
         (i === 0 ? s.position.agreed : 0);
       let deal = twoWay ? 0 : salaries[i];
-      if (i === 0 && s.mode === 'inSeason' && !twoWay) {
+      if (i === 0 && prorate) {
         deal = proratedYear1(
           deal,
           s.now,
@@ -2245,7 +2331,7 @@ export class DfaOffersService {
         );
       }
     }
-    if (s.mode === 'inSeason' && !twoWay) {
+    if (prorate) {
       notes.push(
         'In-season: Year 1 shows the prorated cap hit (days left in the season ÷ days in the season); later years count in full.',
       );
@@ -2260,7 +2346,7 @@ export class DfaOffersService {
       // V6 (page 16, item 5): the screen shows full salaries, so the
       // in-season Year 1 cap hit gets its own line under them.
       prorated:
-        rows[0] && s.mode === 'inSeason' && !twoWay
+        rows[0] && prorate
           ? {
               seasonStartYear: rows[0].seasonStartYear,
               amount: rows[0].thisDeal,

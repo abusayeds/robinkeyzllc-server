@@ -93,6 +93,22 @@ export class DynamicFaController {
     );
   }
 
+  /** V6 5.1: the team ends its 10-day contract early. */
+  @Post('ten-day/:contractId/end')
+  @LeagueAuth()
+  async endTenDay(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+    @Param('contractId', ParseIntPipe) contractId: number,
+    @CurrentUser('id') userId: number,
+  ) {
+    ok(
+      res,
+      await this.signing.releaseTenDay(leagueId, contractId, userId),
+      '10-day contract ended',
+    );
+  }
+
   @Get('signed')
   @LeagueAuth()
   async signed(

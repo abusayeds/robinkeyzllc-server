@@ -1,5 +1,6 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import {
+  ContractType,
   DfaGroupMode,
   DfaOfferKind,
   DfaOfferStatus,
@@ -345,6 +346,7 @@ export class DfaDecisionsService {
       value: s.value,
       // A two-way offer only clears the floor of a minimum-track player.
       twoWay: s.offer.twoWay,
+      tenDay: s.offer.contractType === ContractType.tenDay,
       tier: s.tier,
       strength: strengths.get(s.offer.teamId)?.strength ?? 0,
       tieBreak: tieBreakScore(p.seed, s.offer.teamId),

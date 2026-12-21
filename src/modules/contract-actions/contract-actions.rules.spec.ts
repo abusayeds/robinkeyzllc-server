@@ -469,6 +469,17 @@ describe('menu', () => {
     expect(block?.state).toBe('disabled');
     expect(block?.reason).toBe('Already on the trade block.');
   });
+  it('a 10-day player has only End 10-Day Contract (V6 5.1)', () => {
+    const p = player({
+      contract: contract({ contractType: 'tenDay', endSeasonStartYear: Y }),
+    });
+    const menu = menuFor(p, team, Y, dates, on('2027-01-10'), {
+      qoAmount: null,
+      holdAmount: null,
+    });
+    expect(menu.map((a) => a.key)).toEqual(['endTenDay']);
+    expect(menu[0].label).toBe('End 10-Day Contract');
+  });
   it('is empty for a waived player', () => {
     expect(
       menuFor(player({ status: 'waived' }), team, Y, dates, on('2026-12-08'), {

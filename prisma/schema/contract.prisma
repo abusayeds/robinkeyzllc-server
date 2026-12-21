@@ -115,6 +115,10 @@ model Contract {
   draftRound Int?
   draftPick  Int?
 
+  // V6 5.1: when a 10-day contract ends (midnight ET after its 10th day,
+  // counting the day it was signed). Null for every other contract.
+  endsAt DateTime?
+
   isActive Boolean @default(true)
 
   createdAt DateTime @default(now())

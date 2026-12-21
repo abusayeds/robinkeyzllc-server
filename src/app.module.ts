@@ -35,6 +35,7 @@ import { TaxHistoryModule } from './modules/tax-history/tax-history.module';
 import { WaiversModule } from './modules/waivers/waivers.module';
 import { RankingsModule } from './modules/rankings/rankings.module';
 import { DynamicFaModule } from './modules/dynamic-fa/dynamic-fa.module';
+import { SupportModule } from './modules/support/support.module';
 
 @Module({
   imports: [
@@ -76,6 +77,7 @@ import { DynamicFaModule } from './modules/dynamic-fa/dynamic-fa.module';
     WaiversModule,
     RankingsModule,
     DynamicFaModule,
+    SupportModule,
   ],
   controllers: [AppController],
 })

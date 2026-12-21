@@ -36,4 +36,6 @@ model User {
   rankingSettingsUpdated   RankingSettings[]         @relation("rankingSettingsUpdated")
   leaguePriorHonorsCreated LeaguePriorHonor[]        @relation("leaguePriorHonorsCreated")
   pushSubscriptions        PushSubscription[]
+  supportTickets           SupportTicket[]           @relation("supportTickets")
+  suggestions              Suggestion[]              @relation("suggestions")
 }

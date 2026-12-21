@@ -1,0 +1,38 @@
+// V6 (page 42): support pages. Users submit tickets (with optional images)
+// and suggestions; the Super Admin sees both and manages tickets.
+
+enum SupportTicketStatus {
+  open
+  inProgress
+  resolved
+}
+
+model SupportTicket {
+  id          Int                 @id @default(autoincrement())
+  userId      Int
+  subject     String
+  description String
+  /// Public paths from /upload, e.g. /public/files/abc.png.
+  images      String[]
+  status      SupportTicketStatus @default(open)
+  /// The Super Admin's reply, shown to the user on their ticket.
+  adminNote   String?
+  createdAt   DateTime            @default(now())
+  updatedAt   DateTime            @updatedAt
+
+  user User @relation("supportTickets", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, createdAt])
+  @@index([userId, createdAt])
+}
+
+model Suggestion {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  message   String
+  createdAt DateTime @default(now())
+
+  user User @relation("suggestions", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt])
+}

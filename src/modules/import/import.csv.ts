@@ -18,8 +18,8 @@ const FIXED_COLUMNS = [
   'contract_type',
   'signed_via',
   'signed_season',
-  // Dynamic FA §17, optional: last season's team record.
-  'previous_record',
+  // V6 (page 42), optional: last season's team record, e.g. 120-85.
+  'previous_year',
 ] as const;
 
 type FixedColumn = (typeof FIXED_COLUMNS)[number];
@@ -51,7 +51,9 @@ export function readImportFile(text: string): ReadFileResult {
   const seasonAt = new Map<number, number>();
 
   header.forEach((raw, index) => {
-    const key = headerKey(raw);
+    // Files made from the old template called it previous_record.
+    const read = headerKey(raw);
+    const key = read === 'previous_record' ? 'previous_year' : read;
     if (!key) return;
 
     if ((FIXED_COLUMNS as readonly string[]).includes(key)) {
@@ -130,7 +132,7 @@ export function readImportFile(text: string): ReadFileResult {
       contractType: at(line, 'contract_type'),
       signedVia: at(line, 'signed_via'),
       signedSeason: at(line, 'signed_season'),
-      previousRecord: at(line, 'previous_record'),
+      previousRecord: at(line, 'previous_year'),
       seasons: cells,
     } satisfies RawRow;
   });

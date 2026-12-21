@@ -449,7 +449,7 @@ export function findRecordIssues(
     if (parsed === null) continue;
     if (parsed === 'invalid') {
       add(row.lineNumber, {
-        field: 'previousRecord',
+        field: 'previous_year',
         message: `"${(row.previousRecord ?? '').trim()}" isn't a record.`,
         fix: 'Write last season’s record as W-L or W-L-T, e.g. 45-37 or 512-410-68.',
       });
@@ -457,7 +457,7 @@ export function findRecordIssues(
     }
     if (row.isFreeAgent) {
       add(row.lineNumber, {
-        field: 'previousRecord',
+        field: 'previous_year',
         message: 'A free agent row can’t carry a team record.',
         fix: 'Put the record on one of the team’s own rows, or leave this cell blank.',
       });
@@ -474,8 +474,8 @@ export function findRecordIssues(
     const lines = list.map((x) => x.line).join(', ');
     for (const x of list) {
       add(x.line, {
-        field: 'previousRecord',
-        message: `This team has conflicting Previous Records (${values}) on lines ${lines}.`,
+        field: 'previous_year',
+        message: `This team's rows show different records (${values}) on lines ${lines}.`,
         fix: 'Use the same record on every row, or fill it on one row only.',
       });
     }

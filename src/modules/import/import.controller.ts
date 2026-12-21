@@ -20,6 +20,7 @@ import { LeagueAuth } from '../../common/decorators/league-auth.decorator';
 import { AppError } from '../../common/errors/appError';
 import { leagueRole } from '../../utils/role';
 import { sendResponse } from '../../utils/sendResponse';
+import { CreateImportPlayersDto } from './dto/create-import-players.dto';
 import { ResolveImportRowDto } from './dto/resolve-import-row.dto';
 import { ImportService } from './import.service';
 
@@ -123,6 +124,30 @@ export class ImportController {
       statusCode: HttpStatus.OK,
       success: true,
       message: 'Row matched successfully',
+      data,
+    });
+  }
+
+  @Post(':batchId/create-players')
+  @LeagueAuth(leagueRole.commissioner, leagueRole.coCommissioner)
+  async createPlayers(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+    @Param('batchId', ParseIntPipe) batchId: number,
+    @CurrentUser('id') userId: number,
+    @Body() payload: CreateImportPlayersDto,
+  ) {
+    const data = await this.importService.createPlayersForRows(
+      leagueId,
+      batchId,
+      payload.rowIds,
+      userId,
+    );
+
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: `${data.created} player${data.created === 1 ? '' : 's'} created`,
       data,
     });
   }

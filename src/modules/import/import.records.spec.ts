@@ -3,6 +3,7 @@ import {
   parsePreviousRecord,
   teamRecordsOf,
 } from './import.rows';
+import { readImportFile } from './import.csv';
 
 describe('Previous Record column (Dynamic FA §17)', () => {
   it('reads W-L and W-L-T', () => {
@@ -76,9 +77,9 @@ describe('Previous Record column (Dynamic FA §17)', () => {
     ]);
     expect(issues.has(2)).toBe(false);
     expect(issues.has(3)).toBe(false);
-    expect(issues.get(5)?.[0].message).toContain('conflicting');
-    expect(issues.get(6)?.[0].message).toContain('conflicting');
-    expect(issues.get(7)?.[0].field).toBe('previousRecord');
+    expect(issues.get(5)?.[0].message).toContain('different records');
+    expect(issues.get(6)?.[0].message).toContain('different records');
+    expect(issues.get(7)?.[0].field).toBe('previous_year');
     expect(issues.has(8)).toBe(true);
   });
 
@@ -93,5 +94,16 @@ describe('Previous Record column (Dynamic FA §17)', () => {
     );
     expect(map.get(1)).toEqual({ wins: 45, losses: 37, ties: 0 });
     expect(map.get(2)).toEqual({ wins: 30, losses: 52, ties: 1 });
+  });
+
+  it('reads the previous_year column, and the old previous_record name', () => {
+    for (const column of ['previous_year', 'Previous Record']) {
+      const file = readImportFile(
+        `team,player,bird_years,2026-27,${column}\nBOS,Jayson Tatum,5,30000000,120-85\n`,
+      );
+      expect(file.fileIssues).toEqual([]);
+      expect(file.ignoredColumns).toEqual([]);
+      expect(file.rows[0].previousRecord).toBe('120-85');
+    }
   });
 });

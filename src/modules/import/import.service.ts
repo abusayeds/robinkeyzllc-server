@@ -14,6 +14,7 @@ import {
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PlayerService } from '../player/player.service';
+import { normalizePlayerName } from '../player/player.normalize';
 import { AverageSalaryService } from '../cap/average-salary.service';
 import { CapHoldService } from '../cap/cap-hold.service';
 import { ParsedCell, parseSalaryCell } from './import.cells';
@@ -238,6 +239,74 @@ export class ImportService {
       );
     }
 
+    await this.matchRow(row, playerId, userId);
+    await this.recount(batchId);
+    return this.getPreview(leagueId, batchId);
+  }
+
+  /**
+   * V6 import page: creates players for several unmatched rows at once. Rows
+   * with the same name share one new player. A row that can't be created (its
+   * name is already in the player pool) is skipped and reported, so it can be
+   * picked instead.
+   */
+  async createPlayersForRows(
+    leagueId: number,
+    batchId: number,
+    rowIds: number[],
+    userId: number,
+  ) {
+    const ids = [...new Set(rowIds)];
+    const rows = await this.prisma.importRow.findMany({
+      where: {
+        id: { in: ids },
+        batchId,
+        batch: { leagueId, status: ImportBatchStatus.preview },
+      },
+      orderBy: { lineNumber: 'asc' },
+    });
+    if (rows.length !== ids.length) {
+      throw new AppError(HttpStatus.NOT_FOUND, 'Import row not found');
+    }
+
+    const createdByName = new Map<string, number>();
+    const skipped: { lineNumber: number; message: string }[] = [];
+    for (const row of rows) {
+      if (row.matchStatus === NameMatchStatus.matched) continue;
+      const key = normalizePlayerName(row.rawPlayer);
+      try {
+        let playerId = createdByName.get(key);
+        if (!playerId) {
+          playerId = (await this.playerService.createFromName(row.rawPlayer))
+            .id;
+          createdByName.set(key, playerId);
+        }
+        await this.matchRow(row, playerId, userId);
+      } catch (error) {
+        skipped.push({
+          lineNumber: row.lineNumber,
+          message:
+            error instanceof AppError
+              ? error.message
+              : 'This player could not be created.',
+        });
+      }
+    }
+
+    await this.recount(batchId);
+    return {
+      ...(await this.getPreview(leagueId, batchId)),
+      created: createdByName.size,
+      skipped,
+    };
+  }
+
+  /** Points a row at its player and stores the spelling as an alias. */
+  private async matchRow(
+    row: { id: number; rawPlayer: string; issues: Prisma.JsonValue },
+    playerId: number,
+    userId: number,
+  ) {
     await this.playerService.rememberAlias(playerId, row.rawPlayer, userId);
 
     // The name question is answered, so its issue goes with it.
@@ -255,7 +324,7 @@ export class ImportService {
     );
 
     await this.prisma.importRow.update({
-      where: { id: rowId },
+      where: { id: row.id },
       data: {
         playerId,
         matchStatus: NameMatchStatus.matched,
@@ -268,9 +337,6 @@ export class ImportService {
         } as unknown as Prisma.InputJsonValue,
       },
     });
-
-    await this.recount(batchId);
-    return this.getPreview(leagueId, batchId);
   }
 
   async cancel(leagueId: number, batchId: number) {
@@ -689,9 +755,9 @@ export class ImportService {
       'contract_type',
       'signed_via',
       'signed_season',
-      // Optional (Dynamic FA): last season's team record, W-L or W-L-T, on
+      // Optional (V6 page 42): last season's team record, W-L or W-L-T, on
       // at least one row per team.
-      'previous_record',
+      'previous_year',
     ];
 
     return {

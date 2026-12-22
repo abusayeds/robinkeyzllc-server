@@ -35,6 +35,22 @@ export class SetPickProtectionDto {
   @Max(2100)
   protectionFinalYear?: number | null;
 
+  /** V6 6.1 — the protection in the drafts a rollover reaches (null = same). */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(60)
+  rolloverTopN?: number | null;
+
+  /** V6 6.1 — how many second-round picks a conversion turns into. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(4)
+  convertSecondRounds?: number | null;
+
   /** Rule 12.6 — the pick a conversion turns into. */
   @IsOptional()
   @Type(() => Number)

@@ -94,6 +94,14 @@ model TradeAsset {
   protectionFinalYear Int?
   protectionNote      String?
 
+  // V6 6.1 — the fallback in full: the protection in the drafts a rollover
+  // reaches (null = the same as the first), how many second-round picks a
+  // conversion turns into (null = one), and a conditional pick that conveys
+  // the year after the named protected pick conveys (V6 6.2).
+  rolloverTopN        Int?
+  convertSecondRounds Int?
+  conveysAfterPickId  Int?
+
   // V6 5.2 — the receiving team takes this player in with one of its salary
   // exceptions instead of matching salary. Null means salary matching (and
   // any traded player exception the team put in). takeInDpeId names the

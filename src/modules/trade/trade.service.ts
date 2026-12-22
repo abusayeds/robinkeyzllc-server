@@ -30,6 +30,13 @@ import {
   roundLabel,
   untradeableReason,
 } from '../draft/draft.rules';
+import {
+  conditionalBase,
+  stepienBlocks,
+  stepienMessage,
+  stepienYears,
+  type StepienPick,
+} from '../draft/stepien.rules';
 import { APRON_LABEL } from '../cap/cap.hardcap';
 import { NewsPublisher } from '../news/news.publisher';
 import { NotificationService } from '../notification/notification.service';
@@ -123,6 +130,9 @@ const TRADE_SELECT = {
       protectionOutcome: true,
       protectionFinalYear: true,
       protectionNote: true,
+      rolloverTopN: true,
+      convertSecondRounds: true,
+      conveysAfterPickId: true,
       takeInWith: true,
       takeInDpeId: true,
       leaguePlayer: {
@@ -158,6 +168,16 @@ const TRADE_SELECT = {
 } satisfies Prisma.TradeSelect;
 
 type TradeRow = Prisma.TradeGetPayload<{ select: typeof TRADE_SELECT }>;
+
+/** Rules 12.5-12.7 and V6 6.1-6.2 — the terms a pick carries. */
+type PickTerms = {
+  protectedTopN: number | null;
+  protectionOutcome: PickProtectionOutcome | null;
+  protectionFinalYear: number | null;
+  rolloverTopN: number | null;
+  convertSecondRounds: number | null;
+  conveysAfterPickId: number | null;
+};
 
 @Injectable()
 export class TradeService {
@@ -483,6 +503,9 @@ export class TradeService {
               protectionOutcome: asset.protectionOutcome,
               protectionFinalYear: asset.protectionFinalYear,
               protectionNote: asset.protectionNote,
+              rolloverTopN: asset.rolloverTopN,
+              convertSecondRounds: asset.convertSecondRounds,
+              conveysAfterPickId: asset.conveysAfterPickId,
               takeInWith: asset.takeInWith,
               takeInDpeId: asset.takeInDpeId,
             })),
@@ -962,6 +985,9 @@ export class TradeService {
             protectionOutcome: true,
             protectionFinalYear: true,
             protectionNote: true,
+            rolloverTopN: true,
+            convertSecondRounds: true,
+            conveysAfterPickId: true,
             takeInWith: true,
             takeInDpeId: true,
             // Read for the League News post written at the end of this
@@ -983,6 +1009,14 @@ export class TradeService {
               select: {
                 seasonStartYear: true,
                 round: true,
+                originalTeamId: true,
+                currentTeamId: true,
+                protectedTopN: true,
+                protectionOutcome: true,
+                protectionFinalYear: true,
+                rolloverTopN: true,
+                convertSecondRounds: true,
+                conveysAfterPickId: true,
                 originalTeam: { select: { abbr: true } },
               },
             },
@@ -998,6 +1032,20 @@ export class TradeService {
         },
       },
     });
+
+    // V6 6.2 — the Stepien rule again at the moment the picks move: another
+    // trade may have changed a team's firsts since this one was offered.
+    await this.assertStepien(
+      leagueId,
+      trade.teams.map((team) => team.teamId),
+      trade.assets
+        .filter((asset) => asset.draftPick)
+        .map((asset) => ({
+          draftPickId: asset.draftPickId,
+          toTeamId: asset.toTeamId,
+          ...this.carriedTerms(asset),
+        })),
+    );
 
     // The last season of each moving player's deal, for the terms a post
     // shows beside his name. Read before the contracts are reassigned.
@@ -1154,15 +1202,16 @@ export class TradeService {
           // Rules 12.5-12.7 — the terms travel with the pick. `owedToTeamId`
           // points at the team the protection owes it to, which matters while
           // a protection holds and the original team keeps the pick.
+          // V6 6.1 — a pick that already carried a protection when it was
+          // acquired keeps it: only a pick with none can be given one.
+          const terms = this.carriedTerms(asset);
           await tx.draftPick.update({
             where: { id: asset.draftPickId },
             data: {
               currentTeamId: asset.toTeamId,
-              protectedTopN: asset.protectedTopN,
-              protectionOutcome: asset.protectionOutcome,
-              protectionFinalYear: asset.protectionFinalYear,
+              ...terms,
               owedToTeamId:
-                asset.protectedTopN !== null ? asset.toTeamId : null,
+                terms.protectedTopN !== null ? asset.toTeamId : null,
               ...(asset.protectionNote ? { note: asset.protectionNote } : {}),
             },
           });
@@ -1458,6 +1507,9 @@ export class TradeService {
             protectionOutcome: asset.protectionOutcome,
             protectionFinalYear: asset.protectionFinalYear,
             protectionNote: asset.protectionNote,
+            rolloverTopN: asset.rolloverTopN,
+            convertSecondRounds: asset.convertSecondRounds,
+            conveysAfterPickId: asset.conveysAfterPickId,
           })),
         },
       },
@@ -1739,6 +1791,9 @@ export class TradeService {
       protectionOutcome: PickProtectionOutcome | null;
       protectionFinalYear: number | null;
       protectionNote: string | null;
+      rolloverTopN: number | null;
+      convertSecondRounds: number | null;
+      conveysAfterPickId: number | null;
       /** V6 5.2 — taken in with a salary exception instead of matching. */
       takeInWith: TradeTakeIn | null;
       takeInDpeId: number | null;
@@ -1838,6 +1893,9 @@ export class TradeService {
           protectionOutcome: null,
           protectionFinalYear: null,
           protectionNote: null,
+          rolloverTopN: null,
+          convertSecondRounds: null,
+          conveysAfterPickId: null,
           takeInWith,
           takeInDpeId,
         });
@@ -1872,7 +1930,9 @@ export class TradeService {
           windowDrafts: pickContext.windowDrafts,
           allowDraftPickTrading: pickContext.allowDraftPickTrading,
         });
-        if (reason) {
+        // V6 6.2 — the Stepien rule is judged on the whole trade below, where
+        // another team's first in the same deal can make it legal.
+        if (reason && reason !== 'backToBack') {
           throw new AppError(
             HttpStatus.BAD_REQUEST,
             `${draftYearLabel(pick.seasonStartYear)} ${roundLabel(pick.round)}: ${UNTRADEABLE_MESSAGE[reason]}`,
@@ -1892,7 +1952,11 @@ export class TradeService {
           playerName: null,
           tradeAcquiredAt: null,
           slotType: null,
-          ...this.pickProtection(asset, pick.seasonStartYear),
+          ...this.pickProtection(
+            asset,
+            pick,
+            seasonStartYear + pickContext.windowDrafts - 1,
+          ),
           takeInWith: null,
           takeInDpeId: null,
         });
@@ -1958,32 +2022,124 @@ export class TradeService {
         protectionOutcome: null,
         protectionFinalYear: null,
         protectionNote: null,
+        rolloverTopN: null,
+        convertSecondRounds: null,
+        conveysAfterPickId: null,
         takeInWith: null,
         takeInDpeId: null,
       });
+    }
+
+    // V6 6.2 — a conditional pick waits on the team's own protected first
+    // the draft before, as it stands after this trade; then the Stepien rule
+    // on every team in the trade.
+    if (pickContext) {
+      const moves = resolved.filter((one) => one.draftPickId !== null);
+      const after = this.picksAfter(pickContext.picks, moves);
+      for (const one of moves) {
+        if (!one.conveysAfterPickId) continue;
+        const pick = after.find((row) => row.id === one.draftPickId)!;
+        const base = conditionalBase(pick, after);
+        if (!base || base.id !== one.conveysAfterPickId) {
+          throw new AppError(
+            HttpStatus.BAD_REQUEST,
+            `${draftYearLabel(pick.seasonStartYear)} 1st: a conditional pick conveys the year after the team's own protected ${draftYearLabel(pick.seasonStartYear - 1)} first conveys, and there is no such pick.`,
+          );
+        }
+      }
+
+      const teamIds = [
+        ...new Set(
+          payload.assets.flatMap((one) => [one.fromTeamId, one.toTeamId]),
+        ),
+      ];
+      await this.assertStepien(leagueId, teamIds, moves, pickContext);
     }
 
     return resolved;
   }
 
   /**
-   * Rules 12.5-12.7 — the protection two owners agreed on for one pick.
+   * Rules 12.5-12.7 and V6 6.1 — the protection two owners agreed on for one
+   * pick.
    *
    * A protection without an outcome is an obligation nobody can settle, and a
    * rollover without a final year never ends, so both are refused here rather
-   * than stored half-written and discovered on draft night.
+   * than stored half-written and discovered on draft night. A rollover can't
+   * reach past the last draft the league allows trading, and a pick acquired
+   * with a protection keeps it: only a pick with none can be given one.
    */
   private pickProtection(
     asset: TradeAssetDto,
-    pickSeasonStartYear: number,
-  ): {
-    protectedTopN: number | null;
-    protectionOutcome: PickProtectionOutcome | null;
-    protectionFinalYear: number | null;
-    protectionNote: string | null;
-  } {
+    pick: {
+      seasonStartYear: number;
+      round: number;
+      originalTeamId: number;
+      currentTeamId: number;
+      protectedTopN: number | null;
+      protectionOutcome: PickProtectionOutcome | null;
+      protectionFinalYear: number | null;
+      rolloverTopN: number | null;
+      convertSecondRounds: number | null;
+      conveysAfterPickId: number | null;
+    },
+    lastTradeableYear: number,
+  ): PickTerms & { protectionNote: string | null } {
     const topN = asset.protectedTopN ?? null;
     const note = asset.protectionNote?.trim() || null;
+    const none: PickTerms = {
+      protectedTopN: null,
+      protectionOutcome: null,
+      protectionFinalYear: null,
+      rolloverTopN: null,
+      convertSecondRounds: null,
+      conveysAfterPickId: null,
+    };
+
+    // V6 6.1 — an acquired pick that already carries a protection (or is a
+    // conditional pick) travels on with those terms, unchanged.
+    const acquired = pick.currentTeamId !== pick.originalTeamId;
+    if (
+      acquired &&
+      (pick.protectedTopN !== null || pick.conveysAfterPickId !== null)
+    ) {
+      const asksNew =
+        (topN !== null && topN !== pick.protectedTopN) ||
+        (asset.conveysAfterPickId !== undefined &&
+          asset.conveysAfterPickId !== pick.conveysAfterPickId);
+      if (asksNew) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          'This pick already carries a protection. A team can add protection to a pick it acquired only if that pick has no protection yet.',
+        );
+      }
+      return {
+        protectedTopN: pick.protectedTopN,
+        protectionOutcome: pick.protectionOutcome,
+        protectionFinalYear: pick.protectionFinalYear,
+        rolloverTopN: pick.rolloverTopN,
+        convertSecondRounds: pick.convertSecondRounds,
+        conveysAfterPickId: pick.conveysAfterPickId,
+        protectionNote: note,
+      };
+    }
+
+    // V6 6.2 — a conditional pick: the team's own first, conveying the year
+    // after its protected first the draft before conveys. Checked against
+    // that pick once the whole trade is known.
+    if (asset.conveysAfterPickId) {
+      if (topN !== null || pick.round !== 1 || acquired) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          "Only a team's own unprotected first can be traded as a conditional pick.",
+        );
+      }
+      return {
+        ...none,
+        conveysAfterPickId: asset.conveysAfterPickId,
+        protectionNote: note,
+      };
+    }
 
     if (topN === null) {
       if (asset.protectionOutcome || asset.protectionFinalYear) {
@@ -1992,47 +2148,161 @@ export class TradeService {
           'An unprotected pick cannot carry protection terms. Set a protection first, or clear them.',
         );
       }
-      return {
-        protectedTopN: null,
-        protectionOutcome: null,
-        protectionFinalYear: null,
-        protectionNote: note,
-      };
+      return { ...none, protectionNote: note };
     }
 
     if (!asset.protectionOutcome) {
       throw new AppError(
         HttpStatus.BAD_REQUEST,
-        'A protected pick needs to say what happens if the protection holds.',
+        "A protected pick needs to say what happens if it doesn't convey.",
       );
     }
 
-    let finalYear = asset.protectionFinalYear ?? null;
+    const terms: PickTerms = {
+      ...none,
+      protectedTopN: topN,
+      protectionOutcome: asset.protectionOutcome,
+    };
+
     if (asset.protectionOutcome === PickProtectionOutcome.rollover) {
+      const finalYear = asset.protectionFinalYear ?? null;
       if (finalYear === null) {
         throw new AppError(
           HttpStatus.BAD_REQUEST,
           'A pick that rolls over has to name the year it finally conveys unprotected.',
         );
       }
-      if (finalYear <= pickSeasonStartYear) {
+      if (finalYear <= pick.seasonStartYear) {
         throw new AppError(
           HttpStatus.BAD_REQUEST,
           'The final year of a rollover has to be after the draft the pick is in.',
         );
       }
-    } else {
-      // Only a rollover has a final year; a conversion or an extinguished
-      // obligation settles in the year it was owed.
-      finalYear = null;
+      if (finalYear > lastTradeableYear) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          `A protection can't roll over past ${draftYearLabel(lastTradeableYear)}, the last draft the league allows trading.`,
+        );
+      }
+      terms.protectionFinalYear = finalYear;
+      // Null means the same protection in every draft it rolls into.
+      terms.rolloverTopN =
+        asset.rolloverTopN && asset.rolloverTopN !== topN
+          ? asset.rolloverTopN
+          : null;
+    } else if (asset.protectionOutcome === PickProtectionOutcome.convert) {
+      terms.convertSecondRounds = asset.convertSecondRounds ?? 1;
     }
 
+    return { ...terms, protectionNote: note };
+  }
+
+  /**
+   * V6 6.1 — the terms a trade writes onto a pick. A pick acquired with a
+   * protection keeps it, whatever an older offer stored.
+   */
+  private carriedTerms(asset: {
+    protectedTopN: number | null;
+    protectionOutcome: PickProtectionOutcome | null;
+    protectionFinalYear: number | null;
+    rolloverTopN: number | null;
+    convertSecondRounds: number | null;
+    conveysAfterPickId: number | null;
+    draftPick: {
+      originalTeamId: number;
+      currentTeamId: number;
+      protectedTopN: number | null;
+      protectionOutcome: PickProtectionOutcome | null;
+      protectionFinalYear: number | null;
+      rolloverTopN: number | null;
+      convertSecondRounds: number | null;
+      conveysAfterPickId: number | null;
+    } | null;
+  }): PickTerms {
+    const pick = asset.draftPick;
+    const source =
+      pick &&
+      pick.currentTeamId !== pick.originalTeamId &&
+      (pick.protectedTopN !== null || pick.conveysAfterPickId !== null)
+        ? pick
+        : asset;
     return {
-      protectedTopN: topN,
-      protectionOutcome: asset.protectionOutcome,
-      protectionFinalYear: finalYear,
-      protectionNote: note,
+      protectedTopN: source.protectedTopN,
+      protectionOutcome: source.protectionOutcome,
+      protectionFinalYear: source.protectionFinalYear,
+      rolloverTopN: source.rolloverTopN,
+      convertSecondRounds: source.convertSecondRounds,
+      conveysAfterPickId: source.conveysAfterPickId,
     };
+  }
+
+  /** V6 6.2 — every pick in the league as it would be after these moves. */
+  private picksAfter(
+    picks: StepienPick[],
+    moves: ({ draftPickId: number | null; toTeamId: number } & PickTerms)[],
+  ): StepienPick[] {
+    return picks.map((pick) => {
+      const move = moves.find((one) => one.draftPickId === pick.id);
+      return move
+        ? {
+            ...pick,
+            currentTeamId: move.toTeamId,
+            protectedTopN: move.protectedTopN,
+            protectionOutcome: move.protectionOutcome,
+            protectionFinalYear: move.protectionFinalYear,
+            conveysAfterPickId: move.conveysAfterPickId,
+          }
+        : pick;
+    });
+  }
+
+  /**
+   * V6 6.2 — the Stepien rule on the whole trade: every team in it, with its
+   * picks as they would be after the trade. A league's imported pick
+   * ownership is not blocked after the fact: only a gap the trade opens is.
+   */
+  private async assertStepien(
+    leagueId: number,
+    teamIds: number[],
+    moves: ({ draftPickId: number | null; toTeamId: number } & PickTerms)[],
+    context?: Awaited<ReturnType<TradeService['pickTradingState']>>,
+  ) {
+    if (!moves.some((one) => one.draftPickId !== null)) return;
+
+    const state =
+      context ??
+      (await this.pickTradingState(
+        leagueId,
+        (await this.leagueState(leagueId)).seasonStartYear,
+      ));
+    const years = stepienYears(
+      state.picks,
+      state.seasonStartYear,
+      state.windowDrafts,
+    );
+    const blocks = stepienBlocks(
+      state.picks,
+      this.picksAfter(state.picks, moves),
+      teamIds,
+      years,
+    );
+    if (!blocks.length) return;
+
+    const teams = await this.prisma.team.findMany({
+      where: { id: { in: blocks.map((block) => block.teamId) } },
+      select: { id: true, name: true },
+    });
+    throw new AppError(
+      HttpStatus.BAD_REQUEST,
+      blocks
+        .map((block) =>
+          stepienMessage(
+            block,
+            teams.find((team) => team.id === block.teamId)?.name ?? 'A team',
+          ),
+        )
+        .join(' '),
+    );
   }
 
   private async buildSides(
@@ -2444,18 +2714,29 @@ export class TradeService {
               originalTeam: asset.draftPick.originalTeam,
               // The terms this trade set, which may differ from whatever the
               // pick carries now.
-              protection: asset.protectedTopN
-                ? {
-                    topN: asset.protectedTopN,
-                    outcome: asset.protectionOutcome,
-                    finalYear: asset.protectionFinalYear,
-                    label: protectionLabel(
-                      asset.protectedTopN,
-                      asset.protectionOutcome,
-                      asset.protectionFinalYear,
-                    ),
-                  }
-                : null,
+              protection:
+                asset.protectedTopN || asset.conveysAfterPickId
+                  ? {
+                      topN: asset.protectedTopN,
+                      outcome: asset.protectionOutcome,
+                      finalYear: asset.protectionFinalYear,
+                      rolloverTopN: asset.rolloverTopN,
+                      convertSecondRounds: asset.convertSecondRounds,
+                      conveysAfterPickId: asset.conveysAfterPickId,
+                      label: protectionLabel(
+                        asset.protectedTopN,
+                        asset.protectionOutcome,
+                        asset.protectionFinalYear,
+                        {
+                          rolloverTopN: asset.rolloverTopN,
+                          convertSecondRounds: asset.convertSecondRounds,
+                          conveysAfterYear: asset.conveysAfterPickId
+                            ? asset.draftPick.seasonStartYear - 1
+                            : null,
+                        },
+                      ),
+                    }
+                  : null,
               protectionNote: asset.protectionNote,
             }
           : null,
@@ -2490,6 +2771,9 @@ export class TradeService {
           protectedTopN: true,
           protectionOutcome: true,
           protectionFinalYear: true,
+          rolloverTopN: true,
+          convertSecondRounds: true,
+          conveysAfterPickId: true,
           frozenInSeason: true,
           usedAt: true,
         },

@@ -84,6 +84,31 @@ export class TradeAssetDto {
   @MaxLength(280)
   protectionNote?: string;
 
+  // V6 6.1 — a rollover may carry a different protection into the drafts it
+  // rolls into. Left out means the same protection.
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(60)
+  rolloverTopN?: number;
+
+  // V6 6.1 — a conversion turns into one or more second-round picks.
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(4)
+  convertSecondRounds?: number;
+
+  // V6 6.2 — a conditional pick: it conveys the year after this protected
+  // pick (the team's own first the draft before) conveys.
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  conveysAfterPickId?: number;
+
   // V6 5.2 — the receiving team takes this player in with one of its salary
   // exceptions instead of matching salary. Left out means salary matching.
   @IsOptional()

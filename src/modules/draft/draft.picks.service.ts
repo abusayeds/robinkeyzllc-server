@@ -8,10 +8,12 @@ import {
   UNTRADEABLE_MESSAGE,
   draftWindowYears,
   draftYearLabel,
+  protectionLabel,
   resolveProtection,
   roundLabel,
   untradeableReason,
 } from './draft.rules';
+import { conditionalBase } from './stepien.rules';
 import { SetPickProtectionDto } from './dto/set-pick-protection.dto';
 import type { TaxPill } from '../cap/tax-history.rules';
 import {
@@ -136,6 +138,11 @@ export class DraftPicksService {
       protectionFinalYear: pick.protectionFinalYear,
       frozenInSeason: pick.frozenInSeason,
       usedAt: pick.usedAt,
+      conveysAfterPickId: pick.conveysAfterPickId,
+    }));
+    const stepienShapes = ruleShapes.map((shape) => ({
+      ...shape,
+      conveysAfterPickId: shape.conveysAfterPickId ?? null,
     }));
 
     const rows = picks.map((pick, index) => {
@@ -178,8 +185,37 @@ export class DraftPicksService {
         protectedTopN: pick.protectedTopN,
         protectionOutcome: pick.protectionOutcome,
         protectionFinalYear: pick.protectionFinalYear,
+        rolloverTopN: pick.rolloverTopN,
+        convertSecondRounds: pick.convertSecondRounds,
+        conveysAfterPickId: pick.conveysAfterPickId,
         convertsToPickId: pick.convertsToPickId,
         owedToTeam: pick.owedToTeam,
+        // V6 6.1 — the terms in one line, the same wording as a trade's.
+        protectionText: protectionLabel(
+          pick.protectedTopN,
+          pick.protectionOutcome,
+          pick.protectionFinalYear,
+          {
+            rolloverTopN: pick.rolloverTopN,
+            convertSecondRounds: pick.convertSecondRounds,
+            conveysAfterYear: pick.conveysAfterPickId
+              ? pick.seasonStartYear - 1
+              : null,
+          },
+        ),
+        // V6 6.2 — the protected own first the draft before, which lets this
+        // first be traded as a conditional pick. Null when there is none.
+        conditionalOn: (() => {
+          if (pick.currentTeamId !== pick.originalTeamId) return null;
+          const base = conditionalBase(pick, stepienShapes);
+          return base
+            ? {
+                pickId: base.id,
+                seasonStartYear: base.seasonStartYear,
+                label: `Conveys the year after the ${draftYearLabel(base.seasonStartYear)} 1st conveys`,
+              }
+            : null;
+        })(),
 
         // Rules 8.10-8.14.
         isFrozen: pick.frozenInSeason !== null,
@@ -427,6 +463,8 @@ export class DraftPicksService {
           protectedTopN: null,
           protectionOutcome: null,
           protectionFinalYear: null,
+          rolloverTopN: null,
+          convertSecondRounds: null,
           convertsToPickId: null,
           owedToTeamId: null,
           movedToEndOfRound,
@@ -467,14 +505,23 @@ export class DraftPicksService {
       );
     }
 
+    // V6 6.1 — a protection can't roll over past the last draft the league
+    // allows trading.
     if (
-      input.protectionOutcome === PickProtectionOutcome.convert &&
-      !input.convertsToPickId
+      input.protectionOutcome === PickProtectionOutcome.rollover &&
+      input.protectionFinalYear
     ) {
-      throw new AppError(
-        HttpStatus.BAD_REQUEST,
-        'A conversion must name the pick the obligation converts to.',
-      );
+      const [current, settings] = await Promise.all([
+        this.currentSeasonStartYear(leagueId),
+        this.settings(leagueId),
+      ]);
+      const lastTradeable = current + settings.pickTradingWindowDrafts - 1;
+      if (input.protectionFinalYear > lastTradeable) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          `A protection can't roll over past ${draftYearLabel(lastTradeable)}, the last draft the league allows trading.`,
+        );
+      }
     }
 
     if (input.convertsToPickId) {
@@ -508,7 +555,20 @@ export class DraftPicksService {
       data: {
         protectedTopN: input.protectedTopN,
         protectionOutcome: input.protectionOutcome,
-        protectionFinalYear: input.protectionFinalYear ?? null,
+        protectionFinalYear:
+          input.protectionOutcome === PickProtectionOutcome.rollover
+            ? (input.protectionFinalYear ?? null)
+            : null,
+        rolloverTopN:
+          input.protectionOutcome === PickProtectionOutcome.rollover &&
+          input.rolloverTopN &&
+          input.rolloverTopN !== input.protectedTopN
+            ? input.rolloverTopN
+            : null,
+        convertSecondRounds:
+          input.protectionOutcome === PickProtectionOutcome.convert
+            ? (input.convertSecondRounds ?? 1)
+            : null,
         convertsToPickId: input.convertsToPickId ?? null,
         owedToTeamId: input.owedToTeamId ?? null,
         movedToEndOfRound,

@@ -1,4 +1,5 @@
 import { DraftFormat, PickProtectionOutcome } from '@prisma/client';
+import { stepienBlocks, stepienYears } from './stepien.rules';
 
 /**
  * Article 12 of the AVORA CBA, as pure functions.
@@ -41,20 +42,42 @@ export function protectionLabel(
   topN: number | null,
   outcome: PickProtectionOutcome | null,
   finalYear: number | null,
+  extra: {
+    rolloverTopN?: number | null;
+    convertSecondRounds?: number | null;
+    /** V6 6.2 — the draft of the protected pick a conditional pick waits on. */
+    conveysAfterYear?: number | null;
+  } = {},
 ): string {
+  if (extra.conveysAfterYear) {
+    return `Conveys the year after the ${draftYearLabel(extra.conveysAfterYear)} 1st conveys`;
+  }
   if (!topN) return 'Unprotected';
 
-  const cover = topN === 14 ? 'Lottery protected' : `Top-${topN} protected`;
+  const coverOf = (n: number) =>
+    n === 14 ? 'Lottery protected' : `Top-${n} protected`;
+  const cover = coverOf(topN);
 
+  // V6 6.1 — the NBA fallbacks: roll over (same or a different protection),
+  // convert to one or more second-round picks, or be extinguished.
   switch (outcome) {
-    case 'rollover':
+    case 'rollover': {
+      const next =
+        extra.rolloverTopN && extra.rolloverTopN !== topN
+          ? ` ${coverOf(extra.rolloverTopN).toLowerCase()}`
+          : '';
       return finalYear
-        ? `${cover}, rolls over to ${draftYearLabel(finalYear)} unprotected`
-        : `${cover}, rolls over`;
-    case 'convert':
-      return `${cover}, converts to a second-round pick`;
+        ? `${cover}, rolls over${next} to the next draft, unprotected in ${draftYearLabel(finalYear)}`
+        : `${cover}, rolls over${next}`;
+    }
+    case 'convert': {
+      const count = extra.convertSecondRounds ?? 1;
+      return count > 1
+        ? `${cover}, converts to ${count} second-round picks`
+        : `${cover}, converts to a second-round pick`;
+    }
     case 'end':
-      return `${cover}, obligation ends if it holds`;
+      return `${cover}, extinguished if it doesn't convey`;
     default:
       return cover;
   }
@@ -89,6 +112,8 @@ export type PickShape = {
   protectionFinalYear: number | null;
   frozenInSeason: number | null;
   usedAt: Date | null;
+  /** V6 6.2 — set on a conditional pick. */
+  conveysAfterPickId?: number | null;
 };
 
 export type UntradeableReason =
@@ -105,51 +130,10 @@ export const UNTRADEABLE_MESSAGE: Record<UntradeableReason, string> = {
   frozen: 'Frozen (2nd apron or Repeat Taxpayer). It cannot be traded at all.',
   outsideWindow: "Outside the league's pick trading window.",
   backToBack:
-    'Trading this would leave the team without a first-round pick in two drafts in a row.',
+    "Stepien rule: on its own, trading this would leave the team without a first-round pick in two drafts in a row. Include another team's first in one of those drafts, or make it a conditional pick if it follows a protected first the team owes.",
   owedUnderProtection:
     'Still owed to another team under a protection, rollover or conversion.',
 };
-
-/**
- * Rule 12.9 — a protected first-round pick counts as traded away in every
- * draft it could change hands in, including its rollover years. So the set of
- * years a team has given up its first is wider than the years its pick is
- * simply held by someone else.
- */
-function yearsFirstRoundGivenAway(
-  picks: PickShape[],
-  originalTeamId: number,
-): Set<number> {
-  const years = new Set<number>();
-
-  for (const pick of picks) {
-    if (pick.round !== 1 || pick.originalTeamId !== originalTeamId) continue;
-
-    const movedAway = pick.currentTeamId !== pick.originalTeamId;
-    const owedUnderProtection = pick.protectedTopN !== null;
-    if (!movedAway && !owedUnderProtection) continue;
-
-    years.add(pick.seasonStartYear);
-
-    // A rollover reaches forward: every year up to the final one is a year the
-    // pick could change hands in.
-    if (
-      owedUnderProtection &&
-      pick.protectionOutcome === 'rollover' &&
-      pick.protectionFinalYear !== null
-    ) {
-      for (
-        let year = pick.seasonStartYear + 1;
-        year <= pick.protectionFinalYear;
-        year += 1
-      ) {
-        years.add(year);
-      }
-    }
-  }
-
-  return years;
-}
 
 /**
  * Rule 12.11 — the reason a pick cannot be traded, or null when it can.
@@ -193,17 +177,25 @@ export function untradeableReason(
     return 'owedUnderProtection';
   }
 
-  // Rule 12.2 — no first-round picks in two consecutive future drafts. Only
-  // the original team can break this, and only with a pick it still holds.
-  if (pick.round === 1 && pick.currentTeamId === pick.originalTeamId) {
-    const givenAway = yearsFirstRoundGivenAway(
-      leaguePicks,
-      pick.originalTeamId,
+  // V6 6.2 — the Stepien rule, for this pick alone: would trading it leave
+  // the team holding it without a first in two future drafts in a row? The
+  // trade screen runs the full check on the whole trade, where another
+  // team's first in the same deal can make it legal.
+  if (pick.round === 1) {
+    const shape = (one: PickShape) => ({
+      ...one,
+      conveysAfterPickId: one.conveysAfterPickId ?? null,
+    });
+    const before = leaguePicks.map(shape);
+    const after = before.map((one) =>
+      one.id === pick.id ? { ...one, currentTeamId: -1 } : one,
     );
-    if (
-      givenAway.has(pick.seasonStartYear - 1) ||
-      givenAway.has(pick.seasonStartYear + 1)
-    ) {
+    const years = stepienYears(
+      before,
+      options.currentSeasonStartYear,
+      options.windowDrafts,
+    );
+    if (stepienBlocks(before, after, [pick.currentTeamId], years).length) {
       return 'backToBack';
     }
   }

@@ -117,6 +117,16 @@ model DraftPick {
   // Rule 12.6 — the pick a conversion turns into.
   convertsToPickId Int?
 
+  // V6 6.1 — a rollover may carry a different protection into the drafts it
+  // rolls into (null = the same protection), and a conversion may turn into
+  // more than one second-round pick (null = one).
+  rolloverTopN        Int?
+  convertSecondRounds Int?
+
+  // V6 6.2 — a conditional pick (Stepien rule): it conveys in the draft after
+  // this protected pick conveys, moving back a year each time it does not.
+  conveysAfterPickId Int?
+
   // The team the protection owes the pick to, which is not always the current
   // owner: while a protection holds, the original team keeps the pick and the
   // obligation stays pointed at the other team.
@@ -154,6 +164,8 @@ model DraftPick {
   owedToTeam   Team?            @relation("draftPicksOwed", fields: [owedToTeamId], references: [id], onDelete: SetNull)
   convertsTo   DraftPick?       @relation("pickConversion", fields: [convertsToPickId], references: [id], onDelete: SetNull)
   convertedBy  DraftPick[]      @relation("pickConversion")
+  conveysAfter DraftPick?       @relation("pickCondition", fields: [conveysAfterPickId], references: [id], onDelete: SetNull)
+  conditionals DraftPick[]      @relation("pickCondition")
   events       DraftPickEvent[]
   slots        DraftOrderSlot[]
   tradeAssets  TradeAsset[]

@@ -13,6 +13,12 @@ import {
   untradeableReason,
 } from './draft.rules';
 import { SetPickProtectionDto } from './dto/set-pick-protection.dto';
+import type { TaxPill } from '../cap/tax-history.rules';
+import {
+  FREEZE_LABEL,
+  unfreezeText,
+  type FreezeReason,
+} from './pick-freeze.rules';
 
 /** Only these columns are needed to judge a pick, so only these are read. */
 const PICK_RULE_SELECT = {
@@ -71,43 +77,53 @@ export class DraftPicksService {
    * commissioner's page reads it.
    */
   async inventory(leagueId: number) {
-    const [currentSeasonStartYear, settings, teams, picks] = await Promise.all([
-      this.currentSeasonStartYear(leagueId),
-      this.settings(leagueId),
-      this.prisma.team.findMany({
-        where: { leagueId },
-        select: { id: true, name: true, abbr: true, logo: true },
-        orderBy: { name: 'asc' },
-      }),
-      this.prisma.draftPick.findMany({
-        where: { leagueId },
-        orderBy: [
-          { seasonStartYear: 'asc' },
-          { round: 'asc' },
-          { originalTeamId: 'asc' },
-        ],
-        include: {
-          originalTeam: {
-            select: { id: true, name: true, abbr: true, logo: true },
-          },
-          currentTeam: {
-            select: { id: true, name: true, abbr: true, logo: true },
-          },
-          owedToTeam: { select: { id: true, name: true, abbr: true } },
-          events: {
-            orderBy: { createdAt: 'desc' },
-            select: {
-              id: true,
-              reason: true,
-              createdAt: true,
-              tradeId: true,
-              fromTeam: { select: { id: true, name: true, abbr: true } },
-              toTeam: { select: { id: true, name: true, abbr: true } },
+    const [currentSeasonStartYear, settings, teams, picks, taxRows] =
+      await Promise.all([
+        this.currentSeasonStartYear(leagueId),
+        this.settings(leagueId),
+        this.prisma.team.findMany({
+          where: { leagueId },
+          select: { id: true, name: true, abbr: true, logo: true },
+          orderBy: { name: 'asc' },
+        }),
+        this.prisma.draftPick.findMany({
+          where: { leagueId },
+          orderBy: [
+            { seasonStartYear: 'asc' },
+            { round: 'asc' },
+            { originalTeamId: 'asc' },
+          ],
+          include: {
+            originalTeam: {
+              select: { id: true, name: true, abbr: true, logo: true },
+            },
+            currentTeam: {
+              select: { id: true, name: true, abbr: true, logo: true },
+            },
+            owedToTeam: { select: { id: true, name: true, abbr: true } },
+            events: {
+              orderBy: { createdAt: 'desc' },
+              select: {
+                id: true,
+                reason: true,
+                createdAt: true,
+                tradeId: true,
+                fromTeam: { select: { id: true, name: true, abbr: true } },
+                toTeam: { select: { id: true, name: true, abbr: true } },
+              },
             },
           },
-        },
-      }),
-    ]);
+        }),
+        // V6 5.5 — the Tax Days a frozen pick's unfreeze condition reads.
+        this.prisma.teamTaxSeason.findMany({
+          where: { leagueId },
+          select: { teamId: true, seasonStartYear: true, status: true },
+        }),
+      ]);
+    const pillOf = (teamId: number) => (season: number) =>
+      (taxRows.find(
+        (row) => row.teamId === teamId && row.seasonStartYear === season,
+      )?.status as TaxPill | undefined) ?? null;
 
     const ruleShapes: PickShape[] = picks.map((pick) => ({
       id: pick.id,
@@ -128,6 +144,20 @@ export class DraftPicksService {
         windowDrafts: settings.pickTradingWindowDrafts,
         allowDraftPickTrading: settings.allowDraftPickTrading,
       });
+
+      // V6 5.5 — a frozen pick names why and what lifts it.
+      const freezeReason: FreezeReason | null =
+        pick.frozenInSeason !== null
+          ? (pick.frozenReason ?? 'secondApron')
+          : null;
+      const unfreeze = freezeReason
+        ? unfreezeText(
+            freezeReason,
+            pick.frozenInSeason!,
+            pillOf(pick.currentTeamId),
+            pick.movedToEndOfRound,
+          )
+        : null;
 
       return {
         id: pick.id,
@@ -154,6 +184,9 @@ export class DraftPicksService {
         // Rules 8.10-8.14.
         isFrozen: pick.frozenInSeason !== null,
         frozenInSeason: pick.frozenInSeason,
+        frozenReason: freezeReason,
+        frozenLabel: freezeReason ? FREEZE_LABEL[freezeReason] : null,
+        unfreezeText: unfreeze,
         movedToEndOfRound: pick.movedToEndOfRound,
 
         note: pick.note,
@@ -163,7 +196,12 @@ export class DraftPicksService {
         // no reason sends the commissioner looking through the rule book.
         isTradeable: reason === null,
         untradeableReason: reason,
-        untradeableMessage: reason ? UNTRADEABLE_MESSAGE[reason] : null,
+        untradeableMessage:
+          reason === 'frozen' && freezeReason
+            ? `${FREEZE_LABEL[freezeReason]}: it can't be traded. ${unfreeze}`
+            : reason
+              ? UNTRADEABLE_MESSAGE[reason]
+              : null,
 
         history: pick.events.map((event) => ({
           id: event.id,
@@ -304,7 +342,7 @@ export class DraftPicksService {
     if (pick.frozenInSeason !== null) {
       throw new AppError(
         HttpStatus.BAD_REQUEST,
-        'This pick is frozen under the Second Apron rules and cannot change hands.',
+        'This pick is frozen (2nd apron or Repeat Taxpayer) and cannot change hands.',
       );
     }
 

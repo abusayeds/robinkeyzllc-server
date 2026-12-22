@@ -127,8 +127,14 @@ model DraftPick {
   // hand. Null means not frozen.
   frozenInSeason Int?
 
-  // Rule 8.13 — a frozen pick that must be placed at the end of the first
-  // round. The commissioner moves it there when setting the order (Rule 12.4).
+  // V6 5.5 — why it is frozen: over the second apron on Tax Day, or a Repeat
+  // Taxpayer over the tax line. Null when not frozen.
+  frozenReason PickFreezeReason?
+
+  // Rule 8.13 / V6 5.5 — "Move to end of round": a second-apron freeze whose
+  // team finished over the second apron in 2 of the next 4 seasons stays
+  // frozen for good and is the last pick of the first round in that draft.
+  // Avora sets it at Tax Day; the commissioner places it in the order.
   movedToEndOfRound Boolean @default(false)
 
   // Free text on the pick: the trade reference, or the shorthand for terms the

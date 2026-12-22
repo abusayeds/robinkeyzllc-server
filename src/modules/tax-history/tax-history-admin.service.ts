@@ -2,6 +2,7 @@ import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
   DeadMoneyKind,
+  PickFreezeReason,
   TaxSeasonSource,
   TaxSeasonStatus,
 } from '@prisma/client';
@@ -12,9 +13,15 @@ import { CapService } from '../cap/cap.service';
 import {
   pillFromSalary,
   repeaterCharge,
+  taxStanding,
   taxWindow,
   type TaxPill,
 } from '../cap/tax-history.rules';
+import {
+  freezeFor,
+  pickToFreeze,
+  secondApronClock,
+} from '../draft/pick-freeze.rules';
 import { PILL_TO_STATUS, TaxHistoryService } from '../cap/tax-history.service';
 import { deadlinePassed, findTradeDeadline } from '../league/trade-deadline';
 import { NewsPublisher } from '../news/news.publisher';
@@ -308,14 +315,126 @@ export class TaxHistoryAdminService {
     return { recorded: pending.length, charged };
   }
 
+  /**
+   * V6 5.5 — frozen first-round picks, checked at Tax Day from the recorded
+   * pills (see pick-freeze.rules). Runs after the season's pills are written
+   * and is safe to run again: a team already frozen for this season gets no
+   * second pick, and the unfreeze clocks read only recorded Tax Days.
+   */
+  async applyPickFreezes(leagueId: number, seasonStartYear: number) {
+    const [teams, rows, frozen, open] = await Promise.all([
+      this.prisma.team.findMany({ where: { leagueId }, select: { id: true } }),
+      this.prisma.teamTaxSeason.findMany({
+        where: { leagueId, seasonStartYear: { lte: seasonStartYear } },
+        select: { teamId: true, seasonStartYear: true, status: true },
+      }),
+      this.prisma.draftPick.findMany({
+        where: { leagueId, frozenInSeason: { not: null }, usedAt: null },
+        select: {
+          id: true,
+          currentTeamId: true,
+          frozenInSeason: true,
+          frozenReason: true,
+          movedToEndOfRound: true,
+        },
+      }),
+      this.prisma.draftPick.findMany({
+        where: { leagueId, round: 1, usedAt: null, frozenInSeason: null },
+        select: {
+          id: true,
+          currentTeamId: true,
+          round: true,
+          seasonStartYear: true,
+          frozenInSeason: true,
+          usedAt: true,
+        },
+      }),
+    ]);
+
+    const pills = new Map<number, Map<number, TaxPill>>();
+    for (const row of rows) {
+      const seasons = pills.get(row.teamId) ?? new Map<number, TaxPill>();
+      seasons.set(row.seasonStartYear, row.status as TaxPill);
+      pills.set(row.teamId, seasons);
+    }
+
+    const result = { frozen: 0, unfrozen: 0, movedToEnd: 0 };
+    await this.prisma.$transaction(async (tx) => {
+      for (const team of teams) {
+        const pillOf = (season: number) =>
+          pills.get(team.id)?.get(season) ?? null;
+        const standing = taxStanding(taxWindow(seasonStartYear).map(pillOf));
+        const owned = open.filter((pick) => pick.currentTeamId === team.id);
+
+        for (const pick of frozen) {
+          if (pick.currentTeamId !== team.id) continue;
+          const reason = pick.frozenReason ?? PickFreezeReason.secondApron;
+          let unfreeze = false;
+          if (reason === PickFreezeReason.repeatTaxpayer) {
+            // Every Repeat Taxpayer freeze lifts at once at the deadline
+            // where the team stops being one.
+            unfreeze = !standing.isRepeater;
+          } else if (!pick.movedToEndOfRound) {
+            const clock = secondApronClock(pick.frozenInSeason!, pillOf);
+            if (clock.moveToEnd) {
+              await tx.draftPick.update({
+                where: { id: pick.id },
+                data: { movedToEndOfRound: true },
+              });
+              result.movedToEnd += 1;
+            } else {
+              unfreeze = clock.unfreeze;
+            }
+          }
+          if (unfreeze) {
+            await tx.draftPick.update({
+              where: { id: pick.id },
+              data: {
+                frozenInSeason: null,
+                frozenReason: null,
+                movedToEndOfRound: false,
+              },
+            });
+            result.unfrozen += 1;
+          }
+        }
+
+        // One pick a season: a team frozen for this season already is done,
+        // and one that triggers both freezes counts it as second-apron.
+        const done = frozen.some(
+          (pick) =>
+            pick.currentTeamId === team.id &&
+            pick.frozenInSeason === seasonStartYear,
+        );
+        const reason = done
+          ? null
+          : freezeFor(pillOf(seasonStartYear), standing.isRepeater);
+        const target = reason ? pickToFreeze(owned) : null;
+        if (reason && target) {
+          await tx.draftPick.update({
+            where: { id: target.id },
+            data: {
+              frozenInSeason: seasonStartYear,
+              frozenReason: PickFreezeReason[reason],
+            },
+          });
+          result.frozen += 1;
+        }
+      }
+    });
+    return result;
+  }
+
   /** Tax Day for a league's current season, if its deadline has passed. */
   async recordIfDeadlinePassed(leagueId: number) {
     const { season, seasonStartYear } = await this.seasonOf(leagueId);
     const deadline = await findTradeDeadline(this.prisma, leagueId, season);
     if (!deadline || !deadlinePassed(deadline)) {
-      return { recorded: 0, charged: 0 };
+      return { recorded: 0, charged: 0, frozen: 0, unfrozen: 0, movedToEnd: 0 };
     }
-    return this.recordTaxDay(leagueId, seasonStartYear);
+    const taxDay = await this.recordTaxDay(leagueId, seasonStartYear);
+    const picks = await this.applyPickFreezes(leagueId, seasonStartYear);
+    return { ...taxDay, ...picks };
   }
 
   /**
@@ -335,6 +454,11 @@ export class TaxHistoryAdminService {
         if (result.recorded > 0) {
           this.logger.log(
             `Tax Day recorded for league ${league.id}: ${result.recorded} teams, ${result.charged} repeater charges`,
+          );
+        }
+        if (result.frozen + result.unfrozen + result.movedToEnd > 0) {
+          this.logger.log(
+            `Frozen picks for league ${league.id}: ${result.frozen} frozen, ${result.unfrozen} unfrozen, ${result.movedToEnd} moved to end of round`,
           );
         }
       } catch (error) {

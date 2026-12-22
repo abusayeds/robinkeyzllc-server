@@ -102,7 +102,7 @@ export type UntradeableReason =
 export const UNTRADEABLE_MESSAGE: Record<UntradeableReason, string> = {
   used: 'This pick has already been used in a draft.',
   leagueDisabled: 'Draft pick trading is turned off for this league.',
-  frozen: 'Frozen under the Second Apron rules. It cannot be traded at all.',
+  frozen: 'Frozen (2nd apron or Repeat Taxpayer). It cannot be traded at all.',
   outsideWindow: "Outside the league's pick trading window.",
   backToBack:
     'Trading this would leave the team without a first-round pick in two drafts in a row.',
@@ -234,15 +234,21 @@ export function orderFlags(
   for (const pick of picks) {
     if (pick.seasonStartYear !== seasonStartYear || pick.usedAt) continue;
 
-    if (pick.frozenInSeason !== null && pick.round === 1) {
+    // V6 5.5 — only a pick Avora marked "Move to end of round" (over the
+    // second apron in 2 of the 4 seasons after its freeze) goes last; any
+    // other frozen pick keeps its place in the order.
+    if (
+      pick.frozenInSeason !== null &&
+      pick.round === 1 &&
+      pick.movedToEndOfRound
+    ) {
       flags.push({
         pickId: pick.id,
         seasonStartYear: pick.seasonStartYear,
         round: pick.round,
         kind: 'frozenToEndOfRound',
-        message: pick.movedToEndOfRound
-          ? 'Frozen pick already placed at the end of the first round.'
-          : 'Frozen pick: place it at the end of the first round (Rule 8.13).',
+        message:
+          'Move to end of round: this frozen pick is the last pick of the first round, whatever the record.',
       });
     }
 

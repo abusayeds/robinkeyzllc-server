@@ -859,6 +859,10 @@ export class LeagueService {
     const taxDay = sourceYear
       ? await this.taxHistory.recordTaxDay(leagueId, sourceYear)
       : { recorded: 0, charged: 0 };
+    // V6 5.5 — and the frozen first-round picks that Tax Day decides.
+    const pickFreezes = sourceYear
+      ? await this.taxHistory.applyPickFreezes(leagueId, sourceYear)
+      : { frozen: 0, unfrozen: 0, movedToEnd: 0 };
 
     // V5 — at the new league year: add up last season's salaries, divide by
     // teams × 13.2, grow by 104.5%, and lock it for the new year.
@@ -893,6 +897,8 @@ export class LeagueService {
       averagePlayerSalary: average?.estimatedAverage ?? null,
       taxDayRecorded: taxDay.recorded,
       repeaterCharges: taxDay.charged,
+      picksFrozen: pickFreezes.frozen,
+      picksUnfrozen: pickFreezes.unfrozen,
     };
   }
 

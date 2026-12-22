@@ -54,6 +54,13 @@ enum PickProtectionOutcome {
   end
 }
 
+// V6 5.5 — why a first-round pick is frozen. Each reason has its own unfreeze
+// clock, checked at the trade deadline.
+enum PickFreezeReason {
+  secondApron
+  repeatTaxpayer
+}
+
 enum LeagueVisibility {
   private
   public

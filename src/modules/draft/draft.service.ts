@@ -14,6 +14,7 @@ import {
   draftYearLabel,
   orderFlags,
 } from './draft.rules';
+import { FREEZE_LABEL } from './pick-freeze.rules';
 import { ListPoolDto } from './dto/list-pool.dto';
 import { SetDraftOrderDto } from './dto/set-draft-order.dto';
 import { UpdateDraftDto } from './dto/update-draft.dto';
@@ -89,6 +90,8 @@ export class DraftService {
               originalTeamId: true,
               protectedTopN: true,
               frozenInSeason: true,
+              frozenReason: true,
+              movedToEndOfRound: true,
             },
           },
         },
@@ -175,6 +178,13 @@ export class DraftService {
           slot.draftPick && slot.draftPick.originalTeamId !== slot.teamId,
         ),
         isFrozen: slot.draftPick?.frozenInSeason != null,
+        // V6 5.5 — the "Frozen" tag's reason, and the note shown on the
+        // commissioner's draft order screen.
+        frozenLabel:
+          slot.draftPick?.frozenInSeason != null
+            ? FREEZE_LABEL[slot.draftPick.frozenReason ?? 'secondApron']
+            : null,
+        moveToEndOfRound: slot.draftPick?.movedToEndOfRound ?? false,
         protectedTopN: slot.draftPick?.protectedTopN ?? null,
         draftPickId: slot.draftPickId,
         player: slot.player,

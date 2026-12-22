@@ -7,6 +7,7 @@ import {
   MLE_FORMS,
   type ExceptionUsage,
 } from '../cap/cap.exceptions';
+import { namesFromOutgoing, tpeLabel } from './trade.tpe';
 import {
   APRON_LABEL,
   HARD_CAP_TRIGGERS,
@@ -1421,6 +1422,28 @@ export function exceptionFor(input: {
 }): number | null {
   const difference = input.largestOutgoing - input.incoming;
   return difference > 0 ? difference : null;
+}
+
+/**
+ * V6 5.3 — the exception this trade will create for a team, shown before it
+ * is submitted and on the screen where the others accept. Worked out exactly
+ * as processing does (Rule 7.1), and named after the highest-paid player the
+ * team sends out, with the others listed.
+ */
+export function tpeCreated(side: TradeSide): {
+  label: string;
+  namedAfter: string;
+  alsoFrom: string[];
+  amount: number;
+} | null {
+  const named = namesFromOutgoing(side.outgoingPlayers);
+  if (!named) return null;
+  const amount = exceptionFor({
+    largestOutgoing: Math.max(...side.outgoingPlayers.map((p) => p.salary)),
+    incoming: side.incoming,
+  });
+  if (amount === null) return null;
+  return { label: tpeLabel(named.namedAfter), ...named, amount };
 }
 
 export { TIER, TIER_LABEL, tierFor, HardCapApron };

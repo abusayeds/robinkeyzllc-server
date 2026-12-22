@@ -43,6 +43,12 @@ import {
 } from '../league/rule-dates';
 import { ContractActionsService } from '../contract-actions/contract-actions.service';
 import { TradeHooks, type TradeAssetLike } from './trade.hooks';
+import {
+  namesFromOutgoing,
+  tpeLabel,
+  tpeNames,
+  withTpeNames,
+} from './trade.tpe';
 import { EvaluateTradeDto } from './dto/evaluate-trade.dto';
 import { ProposeTradeDto, TradeAssetDto } from './dto/propose-trade.dto';
 import {
@@ -56,6 +62,7 @@ import {
   TAKE_IN_RULES,
   takeInChoices,
   takenInSalary,
+  tpeCreated,
   TIER_LABEL,
   tierFor,
   TradeCheck,
@@ -128,7 +135,15 @@ const TRADE_SELECT = {
           player: { select: { id: true, name: true, position: true } },
         },
       },
-      tradeException: { select: { id: true, label: true, remaining: true } },
+      tradeException: {
+        select: {
+          id: true,
+          label: true,
+          remaining: true,
+          teamId: true,
+          sourceTradeId: true,
+        },
+      },
       draftPick: {
         select: {
           id: true,
@@ -231,6 +246,32 @@ export class TradeService {
     }
   }
 
+  /**
+   * V6 5.3 — an exception moved or used in a trade is shown under its player
+   * name, the same one the cap sheet uses.
+   */
+  private async nameTradedExceptions(
+    trades: {
+      assets: {
+        tradeException: {
+          id: number;
+          label: string;
+          teamId: number;
+          sourceTradeId: number | null;
+        } | null;
+      }[];
+    }[],
+  ) {
+    const rows = trades.flatMap((trade) =>
+      trade.assets.flatMap((asset) =>
+        asset.tradeException ? [asset.tradeException] : [],
+      ),
+    );
+    if (rows.length === 0) return;
+    const names = await tpeNames(this.prisma, rows);
+    for (const row of rows) row.label = names.get(row.id)?.label ?? row.label;
+  }
+
   async list(leagueId: number, status?: TradeStatus, teamId?: number) {
     const trades = await this.prisma.trade.findMany({
       where: {
@@ -242,6 +283,7 @@ export class TradeService {
       orderBy: { createdAt: 'desc' },
     });
 
+    await this.nameTradedExceptions(trades);
     const snt = await this.signAndTradeTerms(trades.map((t) => t.id));
     return trades.map((trade) => ({
       ...this.toTrade(trade),
@@ -301,6 +343,7 @@ export class TradeService {
     if (!trade) {
       throw new AppError(HttpStatus.NOT_FOUND, 'Trade not found');
     }
+    await this.nameTradedExceptions([trade]);
 
     // The detail is judged again, now, rather than replaying whatever the
     // proposal said: a roster or a contract may have moved since, and an
@@ -638,6 +681,11 @@ export class TradeService {
             capLine('First Apron', cap.firstApron, afterForTax),
             capLine('Second Apron', cap.secondApron, afterForTax),
           ],
+          // V6 5.3 — the traded player exception this trade will create for
+          // the team, with the date it would expire if processed today.
+          tradeException: league.allowTradeExceptions
+            ? this.previewException(side)
+            : null,
           // V6 5.2 — salary taken in with exceptions isn't matched.
           takenIn: takenInSalary(side),
           takeInOptions: takeInChoices(side, cap),
@@ -653,6 +701,17 @@ export class TradeService {
             : null,
         };
       }),
+    };
+  }
+
+  private previewException(side: TradeSide) {
+    const created = tpeCreated(side);
+    if (!created) return null;
+    return {
+      ...created,
+      expiresAt: new Date(
+        Date.now() + EXCEPTION_DAYS * 24 * 60 * 60 * 1000,
+      ).toISOString(),
     };
   }
 
@@ -1224,7 +1283,20 @@ export class TradeService {
             data: {
               leagueId,
               teamId: row.teamId,
-              label: `Trade #${trade.id}`,
+              // V6 5.3 — named after the highest-paid player sent out.
+              label: (() => {
+                const named = namesFromOutgoing(
+                  out
+                    .filter((a) => a.leaguePlayer)
+                    .map((a) => ({
+                      name: a.leaguePlayer!.player.name,
+                      salary: a.salary,
+                    })),
+                );
+                return named
+                  ? tpeLabel(named.namedAfter)
+                  : `Trade #${trade.id}`;
+              })(),
               amount: value,
               remaining: value,
               expiresAt,
@@ -1505,7 +1577,7 @@ export class TradeService {
   }
 
   async exceptions(leagueId: number, teamId?: number) {
-    return this.prisma.tradeException.findMany({
+    const rows = await this.prisma.tradeException.findMany({
       where: {
         leagueId,
         isActive: true,
@@ -1520,10 +1592,14 @@ export class TradeService {
         // both when it was earned and how long is left on it.
         createdAt: true,
         expiresAt: true,
+        teamId: true,
+        sourceTradeId: true,
         team: { select: { id: true, name: true, abbr: true } },
       },
       orderBy: { expiresAt: 'asc' },
     });
+    // V6 5.3 — named after the player who created it.
+    return withTpeNames(this.prisma, rows);
   }
 
   /**
@@ -2015,15 +2091,18 @@ export class TradeService {
     const exceptionRows =
       usedExceptionIds.length === 0
         ? []
-        : await this.prisma.tradeException.findMany({
-            where: { id: { in: usedExceptionIds }, leagueId, isActive: true },
-            select: {
-              id: true,
-              teamId: true,
-              label: true,
-              remaining: true,
-            },
-          });
+        : await this.prisma.tradeException
+            .findMany({
+              where: { id: { in: usedExceptionIds }, leagueId, isActive: true },
+              select: {
+                id: true,
+                teamId: true,
+                label: true,
+                remaining: true,
+                sourceTradeId: true,
+              },
+            })
+            .then((rows) => withTpeNames(this.prisma, rows));
 
     // One query for the whole trade: a hard cap is read for every side, and
     // three teams would otherwise be three round trips.

@@ -14,6 +14,7 @@ import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
 import { HardCapService } from '../cap/hard-cap.service';
 import { TIER_LABEL, tierFor } from '../cap/cap.tiers';
+import { withTpeNames } from '../trade/trade.tpe';
 import { TransactionsService } from '../transactions/transactions.service';
 
 /** How many dates ahead the owner's front page shows. */
@@ -187,6 +188,8 @@ export class DashboardService {
           amount: true,
           remaining: true,
           expiresAt: true,
+          teamId: true,
+          sourceTradeId: true,
         },
       }),
       // Rule 12.1 — only as many drafts ahead as the league trades in. The
@@ -352,9 +355,17 @@ export class DashboardService {
         total: picks.length,
         byYear: this.picksByYear(picks, teamId),
       },
-      exceptions: exceptions.map((row) => ({
-        ...row,
+      // V6 5.3 — named after the player who created it, with the trade it
+      // came from so the card can open it.
+      exceptions: (await withTpeNames(this.prisma, exceptions)).map((row) => ({
+        id: row.id,
+        label: row.label,
+        amount: row.amount,
+        remaining: row.remaining,
         expiresAt: row.expiresAt.toISOString(),
+        namedAfter: row.namedAfter,
+        alsoFrom: row.alsoFrom,
+        sourceTradeId: row.sourceTradeId,
       })),
     };
   }

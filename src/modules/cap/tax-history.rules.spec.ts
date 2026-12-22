@@ -18,9 +18,33 @@ const cap = {
 
 // The client's V5 Repeat Taxpayer rules and the two mockups.
 describe('Repeat Taxpayer (V5)', () => {
-  it('reads the four seasons before the league year', () => {
-    // 2026-27 shows 22-23 through 25-26.
-    expect(taxWindow(2026)).toEqual([2022, 2023, 2024, 2025]);
+  it('reads the current season and the three before it (V6)', () => {
+    // 2026-27 shows 23-24 through 26-27.
+    expect(taxWindow(2026)).toEqual([2023, 2024, 2025, 2026]);
+  });
+
+  // V6 (PDF page 24) — the client's example for 2026-27.
+  it('is one from the league-year start when over in all 3 previous seasons', () => {
+    // 26-27's pill is empty until the trade deadline.
+    expect(
+      taxStanding(['overTax', 'overTax', 'overTax', null]).isRepeater,
+    ).toBe(true);
+  });
+
+  it('becomes one at the deadline when over in 2 of 3 and over that day', () => {
+    const before = taxStanding(['under', 'overTax', 'overTax', null]);
+    expect(before).toEqual({
+      overCount: 2,
+      isRepeater: false,
+      oneSeasonAway: true,
+    });
+    expect(
+      taxStanding(['under', 'overTax', 'overTax', 'overTax']).isRepeater,
+    ).toBe(true);
+    // Under by the deadline: 26-27 counts as Under and it is not one.
+    expect(
+      taxStanding(['under', 'overTax', 'overTax', 'under']).isRepeater,
+    ).toBe(false);
   });
 
   it('is a Repeat Taxpayer at 3 of 4 (Boston in the mockup)', () => {

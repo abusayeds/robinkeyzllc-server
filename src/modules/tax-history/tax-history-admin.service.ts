@@ -69,8 +69,9 @@ export class TaxHistoryAdminService {
   /**
    * Saves one team's pills from the Salary Management editor.
    *
-   * Only the four seasons the editor shows can be written: the current
-   * season's pill is Tax Day's to set, and an older one no longer counts.
+   * Only the four seasons the editor shows can be written (the current season
+   * and the three before it); an older one no longer counts. The current
+   * season's pill is normally Tax Day's, and an edit to it is a correction.
    */
   async save(
     leagueId: number,
@@ -243,8 +244,9 @@ export class TaxHistoryAdminService {
         where: { leagueId, seasonStartYear },
         _sum: { amount: true },
       }),
-      // The four seasons before this one, for the repeater charge.
-      this.history.forLeague(leagueId, seasonStartYear),
+      // The four seasons before this one, for the repeater charge (V6: the
+      // league year's own window now includes this season).
+      this.history.forLeague(leagueId, seasonStartYear - 1),
     ]);
 
     // Tax Day reads the luxury tax and the aprons, so this is contracts and

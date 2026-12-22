@@ -100,6 +100,13 @@ export async function exceptionUsage(
 }
 
 /** Why an exception can't be used, or null when it can. */
+/** The tier tool behind each exception. */
+const TOOL_OF: Partial<Record<ExceptionKind, keyof Tools>> = {
+  nonTaxpayerMle: 'canUseNonTaxpayerMle',
+  taxpayerMle: 'canUseTaxpayerMle',
+  biAnnual: 'canUseBiAnnual',
+};
+
 export function exceptionBlock(
   kind: ExceptionKind,
   tools: Tools,
@@ -114,6 +121,11 @@ export function exceptionBlock(
   // Under the cap, a team signs with cap room (or the Room MLE) instead.
   if (kind !== 'roomMle' && tools.canUseRoomException) {
     return `A team under the cap uses cap room or the Room MLE, not the ${EXCEPTION_LABEL[kind]}.`;
+  }
+  // V6 5.4 — one its tier allows, taken away by the Repeat Taxpayer rule.
+  const tool = TOOL_OF[kind];
+  if (tool && tools.lostToRepeater?.includes(tool)) {
+    return `A Repeat Taxpayer over the tax line can't use the ${EXCEPTION_LABEL[kind]}.`;
   }
   switch (kind) {
     case 'roomMle':

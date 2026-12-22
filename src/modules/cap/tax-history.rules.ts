@@ -11,10 +11,20 @@ import type { EffectiveCap } from './cap.service';
 /** Where a team stood on one season's Tax Day (the trade deadline). */
 export type TaxPill = 'under' | 'overTax' | 'overSecondApron';
 
-/** A team's history is the previous four seasons, oldest first. */
+/**
+ * V6 — a team's history is four seasons, oldest first: the current season and
+ * the three before it (in 2026-27, 23-24 through 26-27). The current season's
+ * pill fills in at the trade deadline.
+ */
 export const TAX_WINDOW = 4;
 
-/** "Over the tax line on Tax Day in at least 3 of the previous 4 seasons." */
+/**
+ * "Over the tax line on Tax Day in at least 3 of the last 4 seasons, counting
+ * the current one." Before the deadline the current pill is empty, so only a
+ * team over in all three previous seasons is one from the start of the league
+ * year; a team over in two of them becomes one at the deadline if it is over
+ * that day.
+ */
 export const REPEATER_THRESHOLD = 3;
 
 /**
@@ -26,11 +36,14 @@ export const SECOND_APRON_REPEAT_THRESHOLD = 2;
 /** 50% of the amount over the second apron, with no ceiling. */
 export const REPEATER_CHARGE_PCT = 50;
 
-/** The four seasons a league year's status is read from, oldest first. */
+/**
+ * The four seasons a league year's status is read from, oldest first: the
+ * three before it and the season itself.
+ */
 export function taxWindow(seasonStartYear: number): number[] {
   return Array.from(
     { length: TAX_WINDOW },
-    (_, i) => seasonStartYear - TAX_WINDOW + i,
+    (_, i) => seasonStartYear - TAX_WINDOW + 1 + i,
   );
 }
 
@@ -50,14 +63,17 @@ export function pillFromSalary(teamSalary: number, cap: EffectiveCap): TaxPill {
 }
 
 export type TaxStanding = {
-  /** Over the tax in this many of the previous four seasons. */
+  /** Over the tax in this many of the four seasons. */
   overCount: number;
-  /** Set at the start of the league year; it does not change mid-season. */
+  /**
+   * Set at the start of the league year from the three previous seasons, and
+   * changed only at the trade deadline, when the current season is recorded.
+   */
   isRepeater: boolean;
   /**
    * Not a Repeat Taxpayer yet, but one more season over the tax would make
-   * it one next year: two of the three most recent seasons were over, and
-   * those three stay in the window when this season is added.
+   * it one: before this season's deadline, two of the previous three were
+   * over; after it, two of the three that stay in next year's window.
    */
   oneSeasonAway: boolean;
 };
@@ -66,11 +82,15 @@ export type TaxStanding = {
 export function taxStanding(pills: (TaxPill | null)[]): TaxStanding {
   const overCount = pills.filter(isOverTax).length;
   const isRepeater = overCount >= REPEATER_THRESHOLD;
-  const recent = pills.slice(-REPEATER_THRESHOLD).filter(isOverTax).length;
+  // The seasons that will count when the next pill is filled in: this
+  // season's own if it is still empty, otherwise next year's window.
+  const current = pills[pills.length - 1] ?? null;
+  const counting = current === null ? pills : pills.slice(1);
+  const over = counting.filter(isOverTax).length;
   return {
     overCount,
     isRepeater,
-    oneSeasonAway: !isRepeater && recent >= REPEATER_THRESHOLD - 1,
+    oneSeasonAway: !isRepeater && over >= REPEATER_THRESHOLD - 1,
   };
 }
 

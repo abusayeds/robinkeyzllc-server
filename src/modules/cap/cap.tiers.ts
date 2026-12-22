@@ -223,6 +223,13 @@ export type Tools = {
   canUseBiAnnual: boolean;
   canUseRoomException: boolean;
   canAcquireInSignAndTrade: boolean;
+  /**
+   * V6 5.4 — the tools this team would have at its tier but loses because it
+   * is a Repeat Taxpayer over the tax line, so a blocked choice can name the
+   * right reason. Empty above the second apron: the apron rules already
+   * block those.
+   */
+  lostToRepeater?: (keyof Tools)[];
 };
 
 export function toolsFor(tier: Tier, isRepeatTaxpayer: boolean): Tools {
@@ -272,10 +279,19 @@ export function toolsFor(tier: Tier, isRepeatTaxpayer: boolean): Tools {
       tier === TIER.firstApron ||
       tier === TIER.secondApron)
   ) {
+    const lost = (
+      [
+        'canUseTradeException',
+        'canUseNonTaxpayerMle',
+        'canUseTaxpayerMle',
+        'canUseBiAnnual',
+      ] as const
+    ).filter((key) => base[key]);
     base.canUseTradeException = false;
     base.canUseNonTaxpayerMle = false;
     base.canUseTaxpayerMle = false;
     base.canUseBiAnnual = false;
+    base.lostToRepeater = [...lost];
   }
 
   return base;

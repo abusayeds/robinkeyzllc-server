@@ -640,6 +640,9 @@ export class TradeService {
               cap,
               capRoomBefore: cap.salaryCap - side.committed,
               wasBelowCapBefore: side.committed < cap.salaryCap,
+              // V6 5.4 — a Repeat Taxpayer over the tax matches at 100%; the
+              // card shows the same limit the check applies.
+              isRepeatTaxpayer: side.isRepeatTaxpayer,
             })
           : null;
 

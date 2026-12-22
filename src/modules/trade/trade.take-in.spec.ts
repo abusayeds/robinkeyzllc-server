@@ -203,3 +203,20 @@ describe('Trading into a salary exception (V6 5.2)', () => {
     expect(forMatching(side).incoming).toBe(0);
   });
 });
+
+// V6 5.4 — a Repeat Taxpayer over the tax line loses the mid-levels and the
+// Bi-Annual, and the choice says why.
+describe('take-in choices for a Repeat Taxpayer', () => {
+  it('names the Repeat Taxpayer rule, not the apron', () => {
+    const side = receiver();
+    side.isRepeatTaxpayer = true;
+    // $185M after the trade: over the tax, under the first apron.
+    side.committed = 176_000_000;
+    const choices = takeInChoices(side, cap);
+    const nt = choices.find((c) => c.key === 'nonTaxpayerMle');
+    expect(nt?.available).toBe(false);
+    expect(nt?.why).toBe(
+      "A Repeat Taxpayer over the tax line can't use the Non-Taxpayer MLE.",
+    );
+  });
+});

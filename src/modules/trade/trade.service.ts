@@ -1,5 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
+  DpeStatus,
   LeaguePlayerStatus,
   LeagueRole,
   Prisma,
@@ -7,6 +8,7 @@ import {
   TradeAssetKind,
   TradeResponse,
   TradeStatus,
+  TradeTakeIn,
 } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -14,6 +16,7 @@ import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
 import { HardCapService } from '../cap/hard-cap.service';
 import { TaxHistoryService } from '../cap/tax-history.service';
+import { exceptionUsage } from '../cap/cap.exceptions';
 import {
   HardCapTrigger,
   NotificationType,
@@ -50,6 +53,9 @@ import {
   exceptionSpend,
   rosterAfter,
   shortTeamName,
+  TAKE_IN_RULES,
+  takeInChoices,
+  takenInSalary,
   TIER_LABEL,
   tierFor,
   TradeCheck,
@@ -110,6 +116,8 @@ const TRADE_SELECT = {
       protectionOutcome: true,
       protectionFinalYear: true,
       protectionNote: true,
+      takeInWith: true,
+      takeInDpeId: true,
       leaguePlayer: {
         select: {
           id: true,
@@ -320,6 +328,8 @@ export class TradeService {
           tradeAcquiredAt: asset.leaguePlayer?.tradeAcquiredAt ?? null,
           slotType: asset.leaguePlayer?.slotType ?? null,
           tradeExceptionId: asset.tradeException?.id ?? null,
+          takeInWith: asset.takeInWith,
+          takeInDpeId: asset.takeInDpeId,
         })),
         league,
       );
@@ -430,6 +440,8 @@ export class TradeService {
               protectionOutcome: asset.protectionOutcome,
               protectionFinalYear: asset.protectionFinalYear,
               protectionNote: asset.protectionNote,
+              takeInWith: asset.takeInWith,
+              takeInDpeId: asset.takeInDpeId,
             })),
           },
         },
@@ -626,6 +638,9 @@ export class TradeService {
             capLine('First Apron', cap.firstApron, afterForTax),
             capLine('Second Apron', cap.secondApron, afterForTax),
           ],
+          // V6 5.2 — salary taken in with exceptions isn't matched.
+          takenIn: takenInSalary(side),
+          takeInOptions: takeInChoices(side, cap),
           maxIncoming: matching?.limit ?? null,
           maxIncomingRule: matching?.ruleName ?? null,
           maxIncomingFormula: matching?.formula ?? null,
@@ -885,6 +900,8 @@ export class TradeService {
             protectionOutcome: true,
             protectionFinalYear: true,
             protectionNote: true,
+            takeInWith: true,
+            takeInDpeId: true,
             // Read for the League News post written at the end of this
             // method, which names the players and picks that moved.
             leaguePlayer: {
@@ -895,7 +912,7 @@ export class TradeService {
                 player: { select: { name: true, position: true } },
                 contracts: {
                   where: { isActive: true },
-                  select: { endSeasonStartYear: true },
+                  select: { id: true, endSeasonStartYear: true },
                   take: 1,
                 },
               },
@@ -952,6 +969,8 @@ export class TradeService {
       tradeAcquiredAt: asset.leaguePlayer?.tradeAcquiredAt ?? null,
       slotType: asset.leaguePlayer?.slotType ?? null,
       tradeExceptionId: asset.tradeExceptionId,
+      takeInWith: asset.takeInWith,
+      takeInDpeId: asset.takeInDpeId,
     }));
 
     const sidesBefore = await this.buildSides(
@@ -1114,6 +1133,38 @@ export class TradeService {
         }
       }
 
+      // V6 5.2 — what the salary exceptions took in comes off them (the
+      // ledger the cap sheet, free agency and later trades read), and a
+      // Disabled Player Exception is spent.
+      for (const side of sidesBefore) {
+        for (const row of side.takeIns ?? []) {
+          await tx.salaryExceptionTradeUse.create({
+            data: {
+              leagueId,
+              teamId: side.teamId,
+              seasonStartYear: league.seasonStartYear,
+              kind: row.kind,
+              amount: row.salary,
+              leaguePlayerId: row.leaguePlayerId,
+              tradeId: trade.id,
+            },
+          });
+          if (row.kind === TradeTakeIn.disabledPlayer && row.dpeId) {
+            const asset = trade.assets.find(
+              (one) => one.leaguePlayerId === row.leaguePlayerId,
+            );
+            await tx.disabledPlayerException.update({
+              where: { id: row.dpeId },
+              data: {
+                usedAt: new Date(),
+                usedContractId: asset?.leaguePlayer?.contracts[0]?.id ?? null,
+                usedFor: `Trade #${trade.id}: ${row.name}`,
+              },
+            });
+          }
+        }
+      }
+
       // Exceptions are created from what actually moved, after the moves, so
       // a trade edited between proposal and approval cannot mint one from
       // figures that are no longer true.
@@ -1137,8 +1188,19 @@ export class TradeService {
         // that could not carry it.
         if (league.apronRules) {
           const triggers: HardCapTrigger[] = [];
-          if (incoming > out.reduce((sum, a) => sum + a.salary, 0)) {
+          // V6 5.2 — salary taken in with an exception isn't matched, so it
+          // doesn't count as taking back more; the exception buys its own.
+          const takeIns =
+            sidesBefore.find((side) => side.teamId === row.teamId)?.takeIns ??
+            [];
+          const matchedIncoming =
+            incoming - takeIns.reduce((sum, one) => sum + one.salary, 0);
+          if (matchedIncoming > out.reduce((sum, a) => sum + a.salary, 0)) {
             triggers.push(HardCapTrigger.tookBackMoreSalary);
+          }
+          for (const one of takeIns) {
+            const bought = TAKE_IN_RULES[one.kind].hardCap;
+            if (bought && !triggers.includes(bought)) triggers.push(bought);
           }
           if (outgoingSalaries.length > 1) {
             triggers.push(HardCapTrigger.aggregatedSalaries);
@@ -1360,6 +1422,8 @@ export class TradeService {
             salary: true,
             leaguePlayerId: true,
             tradeExceptionId: true,
+            takeInWith: true,
+            takeInDpeId: true,
             leaguePlayer: {
               select: {
                 tradeAcquiredAt: true,
@@ -1385,6 +1449,8 @@ export class TradeService {
         tradeAcquiredAt: a.leaguePlayer?.tradeAcquiredAt ?? null,
         slotType: a.leaguePlayer?.slotType ?? null,
         tradeExceptionId: a.tradeExceptionId,
+        takeInWith: a.takeInWith,
+        takeInDpeId: a.takeInDpeId,
       })),
       league,
     );
@@ -1594,6 +1660,9 @@ export class TradeService {
       protectionOutcome: PickProtectionOutcome | null;
       protectionFinalYear: number | null;
       protectionNote: string | null;
+      /** V6 5.2 — taken in with a salary exception instead of matching. */
+      takeInWith: TradeTakeIn | null;
+      takeInDpeId: number | null;
     }[] = [];
 
     // Loaded once, and only if a pick is actually in the deal: the
@@ -1615,6 +1684,28 @@ export class TradeService {
           'An asset cannot be sent to the team that already holds it.',
         );
       }
+
+      // V6 5.2 — only an incoming player can be taken in with an exception.
+      const takeInWith =
+        asset.kind === TradeAssetKind.player
+          ? (asset.takeInWith ?? null)
+          : null;
+      if (asset.takeInWith && !takeInWith) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          'Only a player can be taken in with a salary exception.',
+        );
+      }
+      if (takeInWith === TradeTakeIn.disabledPlayer && !asset.takeInDpeId) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          'Choose which Disabled Player Exception takes him in.',
+        );
+      }
+      const takeInDpeId =
+        takeInWith === TradeTakeIn.disabledPlayer
+          ? (asset.takeInDpeId ?? null)
+          : null;
 
       if (asset.kind === TradeAssetKind.player) {
         if (!asset.leaguePlayerId) {
@@ -1668,6 +1759,8 @@ export class TradeService {
           protectionOutcome: null,
           protectionFinalYear: null,
           protectionNote: null,
+          takeInWith,
+          takeInDpeId,
         });
         continue;
       }
@@ -1721,6 +1814,8 @@ export class TradeService {
           tradeAcquiredAt: null,
           slotType: null,
           ...this.pickProtection(asset, pick.seasonStartYear),
+          takeInWith: null,
+          takeInDpeId: null,
         });
         continue;
       }
@@ -1784,6 +1879,8 @@ export class TradeService {
         protectionOutcome: null,
         protectionFinalYear: null,
         protectionNote: null,
+        takeInWith: null,
+        takeInDpeId: null,
       });
     }
 
@@ -1872,10 +1969,36 @@ export class TradeService {
       tradeAcquiredAt?: Date | null;
       slotType?: RosterSlotType | null;
       tradeExceptionId?: number | null;
+      takeInWith?: TradeTakeIn | null;
+      takeInDpeId?: number | null;
     }[],
     league: Awaited<ReturnType<TradeService['leagueState']>>,
   ): Promise<TradeSide[]> {
     const sides: TradeSide[] = [];
+
+    // V6 5.2 — a player taken in with a salary exception: his salaries from
+    // this season on, which its year and raise limits are checked against.
+    const takeInIds = assets
+      .filter((asset) => asset.takeInWith && asset.leaguePlayerId)
+      .map((asset) => asset.leaguePlayerId as number);
+    const takeInYears =
+      takeInIds.length === 0
+        ? []
+        : await this.prisma.contractYear.findMany({
+            where: {
+              seasonStartYear: { gte: league.seasonStartYear },
+              contract: {
+                leagueId,
+                isActive: true,
+                leaguePlayerId: { in: takeInIds },
+              },
+            },
+            select: {
+              salary: true,
+              contract: { select: { leaguePlayerId: true } },
+            },
+            orderBy: { seasonStartYear: 'asc' },
+          });
 
     // Article 7 — an exception a team keeps is one it is using to absorb
     // salary; one going to another team is being traded away (Rule 7.5) and
@@ -1919,47 +2042,71 @@ export class TradeService {
     );
 
     for (const team of teams) {
-      const [years, dead, holds, roster, twoWay] = await Promise.all([
-        this.prisma.contractYear.findMany({
-          where: {
-            seasonStartYear: league.seasonStartYear,
-            contract: { leagueId, teamId: team.id, isActive: true },
-          },
-          select: { capHit: true },
-        }),
-        this.prisma.deadMoney.aggregate({
-          where: {
+      const [years, dead, holds, roster, twoWay, usage, dpes] =
+        await Promise.all([
+          this.prisma.contractYear.findMany({
+            where: {
+              seasonStartYear: league.seasonStartYear,
+              contract: { leagueId, teamId: team.id, isActive: true },
+            },
+            select: { capHit: true },
+          }),
+          this.prisma.deadMoney.aggregate({
+            where: {
+              leagueId,
+              teamId: team.id,
+              seasonStartYear: league.seasonStartYear,
+            },
+            _sum: { amount: true },
+          }),
+          this.prisma.capHold.aggregate({
+            where: {
+              leagueId,
+              teamId: team.id,
+              seasonStartYear: league.seasonStartYear,
+            },
+            _sum: { amount: true },
+          }),
+          this.prisma.leaguePlayer.count({
+            where: {
+              leagueId,
+              teamId: team.id,
+              status: LeaguePlayerStatus.rostered,
+              slotType: RosterSlotType.standard,
+            },
+          }),
+          this.prisma.leaguePlayer.count({
+            where: {
+              leagueId,
+              teamId: team.id,
+              status: LeaguePlayerStatus.rostered,
+              slotType: RosterSlotType.twoWay,
+            },
+          }),
+          // V6 5.2 — the exception ledger and the team's usable DPEs, for the
+          // "Take in with" choices.
+          exceptionUsage(
+            this.prisma,
             leagueId,
-            teamId: team.id,
-            seasonStartYear: league.seasonStartYear,
-          },
-          _sum: { amount: true },
-        }),
-        this.prisma.capHold.aggregate({
-          where: {
-            leagueId,
-            teamId: team.id,
-            seasonStartYear: league.seasonStartYear,
-          },
-          _sum: { amount: true },
-        }),
-        this.prisma.leaguePlayer.count({
-          where: {
-            leagueId,
-            teamId: team.id,
-            status: LeaguePlayerStatus.rostered,
-            slotType: RosterSlotType.standard,
-          },
-        }),
-        this.prisma.leaguePlayer.count({
-          where: {
-            leagueId,
-            teamId: team.id,
-            status: LeaguePlayerStatus.rostered,
-            slotType: RosterSlotType.twoWay,
-          },
-        }),
-      ]);
+            team.id,
+            league.seasonStartYear,
+          ),
+          this.prisma.disabledPlayerException.findMany({
+            where: {
+              leagueId,
+              teamId: team.id,
+              status: DpeStatus.approved,
+              usedAt: null,
+              expiresAt: { gte: new Date() },
+            },
+            select: {
+              id: true,
+              amount: true,
+              leaguePlayer: { select: { player: { select: { name: true } } } },
+            },
+            orderBy: { amount: 'asc' },
+          }),
+        ]);
 
       const out = assets.filter((a) => a.fromTeamId === team.id);
       const incoming = assets.filter((a) => a.toTeamId === team.id);
@@ -2004,6 +2151,24 @@ export class TradeService {
             label: row.label,
             remaining: row.remaining,
           })),
+        takeIns: incoming
+          .filter((a) => a.kind === TradeAssetKind.player && a.takeInWith)
+          .map((a) => ({
+            leaguePlayerId: a.leaguePlayerId ?? 0,
+            name: a.playerName ?? 'Player',
+            salary: a.salary,
+            kind: a.takeInWith as TradeTakeIn,
+            dpeId: a.takeInDpeId ?? null,
+            salaries: takeInYears
+              .filter((y) => y.contract.leaguePlayerId === a.leaguePlayerId)
+              .map((y) => y.salary),
+          })),
+        exceptionUsage: usage,
+        dpes: dpes.map((dpe) => ({
+          id: dpe.id,
+          amount: dpe.amount,
+          label: `Disabled Player Exception (${dpe.leaguePlayer.player.name})`,
+        })),
       });
     }
 
@@ -2179,6 +2344,11 @@ export class TradeService {
             }
           : null,
         exception: asset.tradeException,
+        // V6 5.2 — taken in with a salary exception instead of matching.
+        takeInWith: asset.takeInWith,
+        takeInLabel: asset.takeInWith
+          ? TAKE_IN_RULES[asset.takeInWith].label
+          : null,
         pick: asset.draftPick
           ? {
               id: asset.draftPick.id,

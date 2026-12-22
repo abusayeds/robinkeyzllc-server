@@ -1,4 +1,12 @@
-import { HardCapApron, HardCapTrigger } from '@prisma/client';
+import { HardCapApron, HardCapTrigger, TradeTakeIn } from '@prisma/client';
+import {
+  EXCEPTION_LABEL,
+  TAKE_IN_KIND,
+  exceptionAmount,
+  exceptionBlock,
+  MLE_FORMS,
+  type ExceptionUsage,
+} from '../cap/cap.exceptions';
 import {
   APRON_LABEL,
   HARD_CAP_TRIGGERS,
@@ -65,6 +73,24 @@ export type TradeExceptionAsset = {
   remaining: number;
 };
 
+/**
+ * V6 5.2 — an incoming player the receiving team takes in with one of its
+ * salary exceptions instead of matching salary.
+ */
+export type TakeIn = {
+  leaguePlayerId: number;
+  name: string;
+  /** His salary this season (what the exception has to hold). */
+  salary: number;
+  kind: TradeTakeIn;
+  dpeId: number | null;
+  /** His salaries from this season to the end of his contract. */
+  salaries: number[];
+};
+
+/** V6 5.2 — an approved, unused Disabled Player Exception. */
+export type DpeOption = { id: number; amount: number; label: string };
+
 export type TradeSide = {
   teamId: number;
   teamName: string;
@@ -105,6 +131,13 @@ export type TradeSide = {
    * one leaves, and leaves no room behind.
    */
   exceptions: TradeExceptionAsset[];
+  /** V6 5.2 — players this team takes in with a salary exception. */
+  takeIns?: TakeIn[];
+  /** V6 5.2 — what this season's signings and trades took off them. */
+  exceptionUsage?: ExceptionUsage;
+  dpes?: DpeOption[];
+  /** Set on the matching view of a side: salary taken in with exceptions. */
+  takenIn?: number;
 };
 
 export type TradeContext = {
@@ -206,6 +239,246 @@ export function aggregationNeeded(
   }
 
   return { required: false, unmatched: null, largest };
+}
+
+/** V6 5.2 (page 13) — how each salary exception may take a player in. */
+export const TAKE_IN_RULES: Record<
+  TradeTakeIn,
+  {
+    label: string;
+    maxYears: number;
+    maxRaisePct: number | null;
+    hardCap: HardCapTrigger | null;
+  }
+> = {
+  [TradeTakeIn.nonTaxpayerMle]: {
+    label: 'Non-Taxpayer MLE',
+    maxYears: 4,
+    maxRaisePct: 5,
+    hardCap: HardCapTrigger.nonTaxpayerMleTradeOrClaim,
+  },
+  [TradeTakeIn.roomException]: {
+    label: 'Room MLE',
+    maxYears: 3,
+    maxRaisePct: 5,
+    hardCap: null,
+  },
+  [TradeTakeIn.biAnnual]: {
+    label: 'Bi-Annual Exception',
+    maxYears: 2,
+    maxRaisePct: null,
+    hardCap: HardCapTrigger.biAnnualException,
+  },
+  // The final year of his contract only, up to the exception's amount.
+  [TradeTakeIn.disabledPlayer]: {
+    label: 'Disabled Player Exception',
+    maxYears: 1,
+    maxRaisePct: null,
+    hardCap: null,
+  },
+};
+
+const NO_USAGE: ExceptionUsage = {
+  used: { nonTaxpayerMle: 0, taxpayerMle: 0, roomMle: 0, biAnnual: 0 },
+  usedCapRoom: false,
+};
+
+/** Salary this side takes in with its salary exceptions. */
+export const takenInSalary = (side: TradeSide) =>
+  (side.takeIns ?? []).reduce((sum, row) => sum + row.salary, 0);
+
+/**
+ * V6 5.2 — the side as salary matching and traded player exceptions see it:
+ * a player taken in with a salary exception is not matched.
+ */
+export function forMatching(side: TradeSide): TradeSide {
+  const ids = new Set((side.takeIns ?? []).map((row) => row.leaguePlayerId));
+  if (ids.size === 0) return side;
+  const takenIn = takenInSalary(side);
+  return {
+    ...side,
+    incoming: side.incoming - takenIn,
+    incomingPlayers: side.incomingPlayers.filter(
+      (player) => !ids.has(player.leaguePlayerId),
+    ),
+    takenIn,
+  };
+}
+
+/**
+ * V6 5.2 — the "Take in with" choices a team has for an incoming player:
+ * each salary exception with what is left on it, and whether it can be used
+ * where the team lands after the trade.
+ */
+export function takeInChoices(side: TradeSide, cap: EffectiveCap) {
+  const tier = tierFor(committedAfter(side), cap, side.capHolds);
+  const tools = toolsFor(tier, side.isRepeatTaxpayer);
+  const usage = side.exceptionUsage ?? NO_USAGE;
+  const ledger = (key: TradeTakeIn) => {
+    const kind = TAKE_IN_KIND[key]!;
+    const why = exceptionBlock(kind, tools, usage);
+    return {
+      key: key as string,
+      label: TAKE_IN_RULES[key].label,
+      remaining: Math.max(0, exceptionAmount(kind, cap) - usage.used[kind]),
+      available: !why,
+      why,
+    };
+  };
+  return [
+    ledger(TradeTakeIn.nonTaxpayerMle),
+    ledger(TradeTakeIn.roomException),
+    ledger(TradeTakeIn.biAnnual),
+    ...(side.dpes ?? []).map((dpe) => ({
+      key: `dpe:${dpe.id}`,
+      label: dpe.label,
+      remaining: dpe.amount,
+      available: true,
+      why: null as string | null,
+    })),
+  ];
+}
+
+/**
+ * V6 5.2 — each take-in checked: the exception can be used, his salary fits
+ * in what is left (an exception can be split across players), his remaining
+ * years and raises fit its limits. Returns the hard caps the valid choices
+ * trigger.
+ */
+export function takeInOutcome(
+  side: TradeSide,
+  cap: EffectiveCap,
+  tier: Tier,
+  apronRules: boolean,
+): { checks: TradeCheck[]; triggers: HardCapTrigger[] } {
+  const takeIns = side.takeIns ?? [];
+  const checks: TradeCheck[] = [];
+  const triggers = new Set<HardCapTrigger>();
+  if (takeIns.length === 0) return { checks, triggers: [] };
+
+  const tools = toolsFor(tier, side.isRepeatTaxpayer);
+  const usage = side.exceptionUsage ?? NO_USAGE;
+  const formsChosen = [
+    ...new Set(
+      takeIns
+        .map((row) => TAKE_IN_KIND[row.kind])
+        .filter((kind) => kind !== null && MLE_FORMS.includes(kind)),
+    ),
+  ];
+  const spent = new Map<TradeTakeIn, number>();
+  const dpesUsed = new Set<number>();
+
+  for (const row of takeIns) {
+    const rule = TAKE_IN_RULES[row.kind];
+    const problems: string[] = [];
+    let note = '';
+
+    if (row.kind === TradeTakeIn.disabledPlayer) {
+      const dpe = (side.dpes ?? []).find((one) => one.id === row.dpeId);
+      if (!dpe) {
+        problems.push(
+          'This team has no approved Disabled Player Exception to use.',
+        );
+      } else {
+        if (dpesUsed.has(dpe.id)) {
+          problems.push(
+            'A Disabled Player Exception is used once, on one player.',
+          );
+        }
+        dpesUsed.add(dpe.id);
+        if (row.salaries.length > 1) {
+          problems.push(
+            `A Disabled Player Exception takes in a player only in the final year of his contract; ${row.name} has ${row.salaries.length} years left.`,
+          );
+        }
+        if (row.salary > dpe.amount) {
+          problems.push(
+            `His ${money(row.salary)} salary is more than the ${money(dpe.amount)} exception.`,
+          );
+        }
+        note = `${money(row.salary)} of the ${money(dpe.amount)} ${dpe.label}.`;
+      }
+    } else {
+      const kind = TAKE_IN_KIND[row.kind]!;
+      const block = exceptionBlock(kind, tools, usage);
+      const otherForm = MLE_FORMS.includes(kind)
+        ? formsChosen.find((form) => form !== kind)
+        : undefined;
+      if (block) {
+        problems.push(block);
+      } else if (otherForm) {
+        problems.push(
+          `Only one form of mid-level can be used per season, and this trade also uses the ${EXCEPTION_LABEL[otherForm]}.`,
+        );
+      } else {
+        const left = Math.max(
+          0,
+          exceptionAmount(kind, cap) -
+            usage.used[kind] -
+            (spent.get(row.kind) ?? 0),
+        );
+        if (row.salary > left) {
+          problems.push(
+            `His ${money(row.salary)} salary doesn't fit in the ${money(left)} left on the ${rule.label}.`,
+          );
+        } else {
+          spent.set(row.kind, (spent.get(row.kind) ?? 0) + row.salary);
+          note = `${money(row.salary)} of the ${money(left)} left; ${money(left - row.salary)} stays available.`;
+        }
+      }
+      if (row.salaries.length > rule.maxYears) {
+        problems.push(
+          `The ${rule.label} takes in contracts of up to ${rule.maxYears} years; ${row.name} has ${row.salaries.length} left.`,
+        );
+      }
+      if (rule.maxRaisePct !== null) {
+        const most = ((row.salaries[0] ?? 0) * rule.maxRaisePct) / 100;
+        const tooSteep = row.salaries.some(
+          (salary, i) => i > 0 && salary - row.salaries[i - 1] > most + 1,
+        );
+        if (tooSteep) {
+          problems.push(
+            `The ${rule.label} allows raises of up to ${rule.maxRaisePct}% a year; ${row.name}'s contract rises more than that.`,
+          );
+        }
+      }
+    }
+
+    const code = `takeIn:${side.teamId}:${row.leaguePlayerId}`;
+    if (problems.length > 0) {
+      checks.push({
+        teamId: side.teamId,
+        teamAbbr: side.teamAbbr,
+        code,
+        label: `${side.shortName} can't take in ${row.name} with the ${rule.label}`,
+        pass: false,
+        severity: 'blocking',
+        detail: problems.join(' '),
+        toFix: [
+          `Take ${row.name} in with salary matching or another exception.`,
+        ],
+      });
+      continue;
+    }
+
+    const bought = apronRules ? rule.hardCap : null;
+    if (bought) triggers.add(bought);
+    checks.push({
+      teamId: side.teamId,
+      teamAbbr: side.teamAbbr,
+      code,
+      label: `${side.shortName} take in ${row.name} with the ${rule.label}`,
+      pass: true,
+      severity: 'headsUp',
+      detail: `${note} ${
+        bought
+          ? `Hard-caps the ${side.shortName} at the First Apron (${money(cap.firstApron)}) for the rest of the season.`
+          : 'No hard cap.'
+      }`,
+    });
+  }
+
+  return { checks, triggers: [...triggers] };
 }
 
 /** What the exceptions on one side of a trade ended up carrying. */
@@ -380,6 +653,7 @@ export function exceptionSpend(
   if (!context.salaryMatching || side.exceptions.length === 0) return [];
 
   const tier = tierFor(committedAfter(side), context.cap, side.capHolds);
+  const matched = forMatching(side);
   const { limit } = maxIncomingSalary({
     outgoing: side.outgoing,
     tierAfter: tier,
@@ -389,10 +663,12 @@ export function exceptionSpend(
     isRepeatTaxpayer: side.isRepeatTaxpayer,
   });
 
-  return exceptionOutcome(side, context.cap, tier, limit).used.map((row) => ({
-    id: row.id,
-    absorbed: row.absorbed,
-  }));
+  return exceptionOutcome(matched, context.cap, tier, limit).used.map(
+    (row) => ({
+      id: row.id,
+      absorbed: row.absorbed,
+    }),
+  );
 }
 
 /**
@@ -447,7 +723,7 @@ function outgoingNeededFor(
     maxIncomingSalary({
       outgoing,
       tierAfter: tierFor(
-        side.committed - outgoing + incoming,
+        side.committed - outgoing + incoming + (side.takenIn ?? 0),
         context.cap,
         side.capHolds,
       ),
@@ -677,11 +953,16 @@ function teamChecks(
     wasBelowCapBefore: side.committed < cap.salaryCap,
     isRepeatTaxpayer: side.isRepeatTaxpayer,
   });
-  const exceptions = exceptionOutcome(side, cap, tier, limit);
+  // V6 5.2 — players taken in with a salary exception are checked against
+  // that exception and left out of salary matching.
+  const matched = forMatching(side);
+  const takeIn = takeInOutcome(side, cap, tier, context.apronRules);
+  checks.push(...takeIn.checks);
+  const exceptions = exceptionOutcome(matched, cap, tier, limit);
 
   if (context.salaryMatching) {
     checks.push(
-      ...matchingCheck(side, context, cap, tier, after, {
+      ...matchingCheck(matched, context, cap, tier, after, {
         limit,
         ruleName,
         formula,
@@ -692,7 +973,16 @@ function teamChecks(
 
   if (context.apronRules) {
     checks.push(
-      ...apronChecks(side, context, cap, tier, tools, after, exceptions),
+      ...apronChecks(
+        matched,
+        context,
+        cap,
+        tier,
+        tools,
+        after,
+        exceptions,
+        takeIn.triggers,
+      ),
     );
   }
 
@@ -846,6 +1136,8 @@ function apronChecks(
   tools: ReturnType<typeof toolsFor>,
   after: number,
   exceptions: ExceptionOutcome,
+  /** V6 5.2 — hard caps bought by taking players in with an exception. */
+  takeInTriggers: HardCapTrigger[] = [],
 ): TradeCheck[] {
   const checks: TradeCheck[] = [];
   const base = { teamId: side.teamId, teamAbbr: side.teamAbbr };
@@ -933,13 +1225,18 @@ function apronChecks(
   if (exceptions.trigger) {
     triggers.push(exceptions.trigger);
   }
+  triggers.push(...takeInTriggers);
 
   const reserve = { teamSalaryAfter: afterForAprons };
   const existing = side.hardCap?.apron ?? null;
 
+  // Two moves that buy the same ceiling are one line, not two.
+  const reported = new Set<HardCapApron>();
   for (const trigger of triggers) {
     const result = canTakeOnHardCap(trigger, reserve, cap, existing);
     const apron = result.apron!;
+    if (reported.has(apron)) continue;
+    reported.add(apron);
     const bought = HARD_CAP_TRIGGERS[trigger].apron;
 
     // Rule 4.5 — the lower ceiling wins. When that is a cap the team already

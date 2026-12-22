@@ -502,3 +502,12 @@ enum RankingType {
   final
   current
 }
+
+// V6 5.2 — the salary exceptions a team can take a player in with by trade.
+// The taxpayer mid-level can't be used this way.
+enum TradeTakeIn {
+  nonTaxpayerMle
+  roomException
+  biAnnual
+  disabledPlayer
+}

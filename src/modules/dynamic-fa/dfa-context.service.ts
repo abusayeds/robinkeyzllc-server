@@ -8,12 +8,16 @@ import {
   LeaguePlayerStatus,
   Prisma,
   RosterSlotType,
-  SignedVia,
 } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService, EffectiveCap } from '../cap/cap.service';
+import {
+  exceptionsLeft,
+  exceptionUsage,
+  type ExceptionKind,
+} from '../cap/cap.exceptions';
 import { HardCapService } from '../cap/hard-cap.service';
 import { tierFor, toolsFor, Tier, TIER } from '../cap/cap.tiers';
 import { TaxHistoryService } from '../cap/tax-history.service';
@@ -297,7 +301,7 @@ export class DfaContextService {
     db: Prisma.TransactionClient | PrismaService = this.prisma,
   ): Promise<TeamPosition> {
     const cap = await this.capService.forLeague(leagueId, seasonStartYear);
-    const [years, dead, holds, roster, settings, agreed, signedThisYear] =
+    const [years, dead, holds, roster, settings, agreed, usage] =
       await Promise.all([
         db.contractYear.findMany({
           where: {
@@ -337,22 +341,8 @@ export class DfaContextService {
             funding: true,
           },
         }),
-        // Contracts signed this league year, for the exception ledger.
-        db.contract.findMany({
-          where: {
-            leagueId,
-            teamId,
-            signedSeasonStartYear: seasonStartYear,
-            source: 'signing',
-          },
-          select: {
-            signedVia: true,
-            years: {
-              where: { seasonStartYear },
-              select: { salary: true },
-            },
-          },
-        }),
+        // V6 5.2: the exception ledger, signings and trades alike.
+        exceptionUsage(db, leagueId, teamId, seasonStartYear),
       ]);
 
     // An agreed deal replaces the player's own cap hold (§5: agreed deals
@@ -387,44 +377,18 @@ export class DfaContextService {
       cap,
     );
 
-    // Exception ledger: what this season's signings (and agreed deals) used.
-    const used = (via: SignedVia, funding: string) =>
-      signedThisYear
-        .filter((c) => c.signedVia === via)
-        .reduce((s, c) => s + (c.years[0]?.salary ?? 0), 0) +
-      agreed
-        .filter((a) => a.funding === funding)
-        .reduce((s, a) => s + (a.salaries[0] ?? 0), 0);
-    const usedCapRoomThisSeason =
-      signedThisYear.some((c) => c.signedVia === SignedVia.capSpace) ||
-      agreed.some((a) => a.funding === 'capSpace');
-
-    // §7: the first cap-room signing gives up the MLE and the BAE for the
-    // season and gets the Room Exception instead.
-    const left = (amount: number, spent: number, ok: boolean) =>
-      ok ? Math.max(0, amount - spent) : null;
-    const exceptions = {
-      nonTaxpayerMle: left(
-        cap.nonTaxpayerMle,
-        used(SignedVia.nonTaxpayerMle, 'nonTaxpayerMle'),
-        tools.canUseNonTaxpayerMle && !usedCapRoomThisSeason,
-      ),
-      taxpayerMle: left(
-        cap.taxpayerMle,
-        used(SignedVia.taxpayerMle, 'taxpayerMle'),
-        tools.canUseTaxpayerMle && !usedCapRoomThisSeason,
-      ),
-      roomMle: left(
-        cap.roomException,
-        used(SignedVia.roomMle, 'roomMle'),
-        tools.canUseRoomException || usedCapRoomThisSeason,
-      ),
-      biAnnual: left(
-        cap.biAnnualException,
-        used(SignedVia.biAnnualException, 'biAnnual'),
-        tools.canUseBiAnnual && !usedCapRoomThisSeason,
-      ),
-    };
+    // Exception ledger: what this season's signings, trades and agreed deals
+    // used. §7: the first cap-room signing gives up the MLE and the BAE for
+    // the season and gets the Room Exception instead; only one form of the
+    // mid-level per season (V6 5.2).
+    for (const a of agreed) {
+      if (a.funding in usage.used) {
+        usage.used[a.funding as ExceptionKind] += a.salaries[0] ?? 0;
+      }
+    }
+    usage.usedCapRoom ||= agreed.some((a) => a.funding === 'capSpace');
+    const usedCapRoomThisSeason = usage.usedCapRoom;
+    const exceptions = exceptionsLeft(cap, tools, usage);
 
     const standard = roster.filter(
       (r) => r.slotType !== RosterSlotType.twoWay,

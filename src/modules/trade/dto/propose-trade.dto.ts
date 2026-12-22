@@ -12,7 +12,11 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { PickProtectionOutcome, TradeAssetKind } from '@prisma/client';
+import {
+  PickProtectionOutcome,
+  TradeAssetKind,
+  TradeTakeIn,
+} from '@prisma/client';
 
 export class TradeAssetDto {
   @IsEnum(TradeAssetKind)
@@ -79,6 +83,19 @@ export class TradeAssetDto {
   @IsString()
   @MaxLength(280)
   protectionNote?: string;
+
+  // V6 5.2 — the receiving team takes this player in with one of its salary
+  // exceptions instead of matching salary. Left out means salary matching.
+  @IsOptional()
+  @IsEnum(TradeTakeIn)
+  takeInWith?: TradeTakeIn;
+
+  // Which Disabled Player Exception, when takeInWith is disabledPlayer.
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  takeInDpeId?: number;
 }
 
 export class ProposeTradeDto {

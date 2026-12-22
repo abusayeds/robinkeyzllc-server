@@ -21,6 +21,13 @@ import {
 } from '../nba/years-of-service';
 import { tierFor, toolsFor, TIER, TIER_LABEL } from '../cap/cap.tiers';
 import type { EffectiveCap } from '../cap/cap.service';
+import {
+  EXCEPTION_LABEL,
+  MLE_FORMS,
+  exceptionUsage,
+  type ExceptionKind,
+  type ExceptionUsage,
+} from '../cap/cap.exceptions';
 import { repeaterRestrictions, taxWindow } from '../cap/tax-history.rules';
 import {
   TaxHistoryService,
@@ -46,11 +53,68 @@ const OUTLOOK_SEASONS = 7;
  * Article 6 — the signing tools a payroll keeps, for one league year.
  *
  * Rule 3.4 reads a team's tier from where it lands, which on a page about a
- * future season is simply what it owes for that season. An exception already
- * spent is not deducted: that ledger is Article 9, which is not built, so
- * `available` means "this tier allows it", never "it is still unspent".
+ * future season is simply what it owes for that season. V6 5.2: for this
+ * league year, `usage` (signings and trades) takes what was spent off each
+ * amount, so the card shows what is left.
  */
 function exceptionsFor(
+  cap: EffectiveCap,
+  committed: number,
+  isRepeatTaxpayer = false,
+  capHolds = 0,
+  usage: ExceptionUsage | null = null,
+) {
+  return spentFrom(
+    tierExceptions(cap, committed, isRepeatTaxpayer, capHolds),
+    usage,
+  );
+}
+
+const LEDGER_KEY: Record<string, ExceptionKind> = {
+  nonTaxpayerMle: 'nonTaxpayerMle',
+  taxpayerMle: 'taxpayerMle',
+  biAnnual: 'biAnnual',
+  roomException: 'roomMle',
+};
+
+/** V6 5.2 — what is left on each exception after this season's use. */
+function spentFrom(
+  rows: ReturnType<typeof tierExceptions>,
+  usage: ExceptionUsage | null,
+) {
+  if (!usage) return rows;
+  return rows.map((row) => {
+    const kind = LEDGER_KEY[row.key];
+    if (!kind || row.amount === null) return row;
+    const used = usage.used[kind];
+    const otherForm = MLE_FORMS.includes(kind)
+      ? MLE_FORMS.find((form) => form !== kind && usage.used[form] > 0)
+      : undefined;
+    const left = Math.max(0, row.amount - used);
+    // Cap room used this season gives up the MLEs and the bi-annual and
+    // keeps the Room MLE.
+    const roomKept = kind === 'roomMle' && usage.usedCapRoom;
+    const why = otherForm
+      ? `${EXCEPTION_LABEL[otherForm]} used`
+      : usage.usedCapRoom && kind !== 'roomMle'
+        ? 'Cap room used this season'
+        : used > 0 && left === 0
+          ? 'Used up'
+          : roomKept
+            ? null
+            : row.why;
+    return {
+      ...row,
+      amount: left,
+      used,
+      available: !why && (row.available || roomKept),
+      why,
+      blockedBy: why === row.why ? row.blockedBy : null,
+    };
+  });
+}
+
+function tierExceptions(
   cap: EffectiveCap,
   committed: number,
   isRepeatTaxpayer = false,
@@ -717,6 +781,8 @@ export class SalaryService {
     // V5 — this league year's Repeat Taxpayer status. Future seasons depend
     // on Tax Days that have not happened, so it is applied to this one only.
     const history = await this.taxHistory.forTeam(leagueId, teamId, first);
+    // V6 5.2 — this league year's exception ledger (signings and trades).
+    const usage = await exceptionUsage(this.prisma, leagueId, teamId, first);
 
     // V6 Part 4 — approved Disabled Player Exceptions the team has not used,
     // listed with this season's exceptions until they expire.
@@ -911,8 +977,8 @@ export class SalaryService {
           playerCount: countBySeason.get(seasonStartYear) ?? 0,
           twoWayCount: twoWayBySeason.get(seasonStartYear) ?? 0,
           // Article 6 — what this payroll could still sign with, that
-          // season. Nothing is deducted for an exception already spent:
-          // that ledger is Article 9, which is not built.
+          // season. V6 5.2: this league year's signings and trades are
+          // taken off.
           exceptions: lines
             ? [
                 ...exceptionsFor(
@@ -920,6 +986,7 @@ export class SalaryService {
                   committed,
                   seasonStartYear === first && history.isRepeater,
                   capHolds,
+                  seasonStartYear === first ? usage : null,
                 ),
                 ...(seasonStartYear === first ? disabledPlayer : []),
               ]

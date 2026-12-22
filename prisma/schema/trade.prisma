@@ -38,6 +38,8 @@ model Trade {
   pickEvents DraftPickEvent[]
   hardCaps   TeamHardCap[]
   exceptions TradeException[]
+  // V6 5.2 — salary exceptions this trade spent to take players in.
+  salaryExceptionUses SalaryExceptionTradeUse[]
 
   @@index([leagueId, status])
 }
@@ -92,6 +94,13 @@ model TradeAsset {
   protectionFinalYear Int?
   protectionNote      String?
 
+  // V6 5.2 — the receiving team takes this player in with one of its salary
+  // exceptions instead of matching salary. Null means salary matching (and
+  // any traded player exception the team put in). takeInDpeId names the
+  // Disabled Player Exception when that is the one chosen.
+  takeInWith  TradeTakeIn?
+  takeInDpeId Int?
+
   trade          Trade           @relation(fields: [tradeId], references: [id], onDelete: Cascade)
   fromTeam       Team            @relation("tradeAssetsOut", fields: [fromTeamId], references: [id], onDelete: Cascade)
   toTeam         Team            @relation("tradeAssetsIn", fields: [toTeamId], references: [id], onDelete: Cascade)
@@ -102,6 +111,25 @@ model TradeAsset {
   @@index([tradeId])
   @@index([leaguePlayerId])
   @@index([draftPickId])
+}
+
+// V6 5.2 — what a processed trade took off a team's mid-level, room or
+// bi-annual exception (and which Disabled Player Exception it spent), so the
+// cap sheet, free agency and later trades read the same balance.
+model SalaryExceptionTradeUse {
+  id              Int         @id @default(autoincrement())
+  leagueId        Int
+  teamId          Int
+  seasonStartYear Int
+  kind            TradeTakeIn
+  amount          Int
+  leaguePlayerId  Int?
+  tradeId         Int
+  createdAt       DateTime    @default(now())
+
+  trade Trade @relation(fields: [tradeId], references: [id], onDelete: Cascade)
+
+  @@index([leagueId, teamId, seasonStartYear])
 }
 
 // A traded player exception: room a team may use later, created when it sends

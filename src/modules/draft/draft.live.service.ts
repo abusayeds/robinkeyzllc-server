@@ -1,6 +1,6 @@
 import { AvoraRankingsService } from '../rankings/avora-rankings.service';
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
-import { leagueContracts } from './league-contracts';
+import { leagueContracts, syncContractsAtDraftStart } from './league-contracts';
 import {
   ContractSource,
   ContractType,
@@ -18,6 +18,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { CapService } from '../cap/cap.service';
 import { PlayerStatsService } from '../nba/player-stats.service';
 import { NewsPublisher } from '../news/news.publisher';
+import { SetDraftPreferencesDto } from './dto/set-draft-preferences.dto';
 
 /**
  * The live draft room: making a pick, the clock, and auto-pick when it runs
@@ -129,10 +130,16 @@ export class DraftLiveService {
       );
     }
 
-    await this.prisma.leagueDraft.update({
-      where: { id: draft.id },
-      data: { status: DraftStatus.inProgress, startedAt: new Date() },
-    });
+    await this.prisma.$transaction(
+      async (tx) => {
+        await syncContractsAtDraftStart(tx, draft);
+        await tx.leagueDraft.update({
+          where: { id: draft.id },
+          data: { status: DraftStatus.inProgress, startedAt: new Date() },
+        });
+      },
+      { timeout: 30_000 },
+    );
 
     return this.board(leagueId, kind);
   }
@@ -200,6 +207,15 @@ export class DraftLiveService {
 
     const myTeamId = myMembership?.teamId ?? null;
 
+    // V7 item 24 — the viewer's own Auto Pick switch and queue.
+    const mine =
+      myTeamId === null
+        ? null
+        : await this.prisma.draftTeamPreference.findUnique({
+            where: { draftId_teamId: { draftId: draft.id, teamId: myTeamId } },
+            select: { autoPick: true, queue: true },
+          });
+
     return {
       id: draft.id,
       kind: draft.kind,
@@ -214,6 +230,10 @@ export class DraftLiveService {
       timezone: draft.timezone,
 
       myTeamId,
+      myPreferences:
+        myTeamId === null
+          ? null
+          : { autoPick: mine?.autoPick ?? false, queue: mine?.queue ?? [] },
 
       /**
        * The clock. `deadline` is an instant, so the browser counts down
@@ -305,14 +325,29 @@ export class DraftLiveService {
       ]);
       if (!current) break;
 
-      const deadline = this.deadlineFor(draft, previous?.pickedAt ?? null);
-      if (!deadline || deadline.getTime() > Date.now()) break;
+      // V7 item 24 — Auto Pick on: Avora picks as soon as the team's pick
+      // comes up. Off: only once its timer runs out.
+      const preference = await this.prisma.draftTeamPreference.findUnique({
+        where: { draftId_teamId: { draftId, teamId: current.teamId } },
+        select: { autoPick: true, queue: true },
+      });
+      if (!preference?.autoPick) {
+        const deadline = this.deadlineFor(draft, previous?.pickedAt ?? null);
+        if (!deadline || deadline.getTime() > Date.now()) break;
+      }
 
-      const candidate = await this.bestAvailable(
-        draft.leagueId,
-        draft.kind,
-        draft.seasonStartYear,
-      );
+      const candidate =
+        (await this.firstQueued(
+          draft.leagueId,
+          draft.kind,
+          draft.seasonStartYear,
+          preference?.queue ?? [],
+        )) ??
+        (await this.bestAvailable(
+          draft.leagueId,
+          draft.kind,
+          draft.seasonStartYear,
+        ));
       if (!candidate) {
         // Nothing left to draft. Ending it is more honest than leaving a room
         // open on an empty pool with a clock nobody can answer.
@@ -344,6 +379,69 @@ export class DraftLiveService {
     }
 
     return made;
+  }
+
+  /**
+   * V7 item 24 — the first player in the team's queue who can still be
+   * drafted, or null when the queue is empty or all taken.
+   */
+  private async firstQueued(
+    leagueId: number,
+    kind: DraftKind,
+    seasonStartYear: number,
+    queue: number[],
+  ): Promise<Candidate | null> {
+    if (queue.length === 0) return null;
+    const open = await this.prisma.player.findMany({
+      where: {
+        id: { in: queue },
+        isActive: true,
+        ...(kind === DraftKind.rookie ? { draftYear: seasonStartYear } : {}),
+        leaguePlayers: { none: { leagueId, teamId: { not: null } } },
+      },
+      select: { id: true, name: true },
+    });
+    for (const id of queue) {
+      const player = open.find((p) => p.id === id);
+      if (player) return { id: player.id, name: player.name, score: 0 };
+    }
+    return null;
+  }
+
+  /**
+   * V7 item 24 — an owner sets his own team's Auto Pick switch and queue.
+   */
+  async setPreferences(
+    leagueId: number,
+    kind: DraftKind,
+    userId: number,
+    input: SetDraftPreferencesDto,
+  ) {
+    const draft = await this.loadDraft(leagueId, kind);
+    const membership = await this.prisma.teamMember.findFirst({
+      where: { leagueId, userId },
+      select: { teamId: true },
+    });
+    if (!membership) {
+      throw new AppError(
+        HttpStatus.FORBIDDEN,
+        'Only a team owner has draft settings.',
+      );
+    }
+    const data = {
+      ...(input.autoPick !== undefined ? { autoPick: input.autoPick } : {}),
+      ...(input.queue !== undefined
+        ? { queue: [...new Set(input.queue)] }
+        : {}),
+    };
+    await this.prisma.draftTeamPreference.upsert({
+      where: {
+        draftId_teamId: { draftId: draft.id, teamId: membership.teamId },
+      },
+      create: { draftId: draft.id, teamId: membership.teamId, ...data },
+      update: data,
+    });
+    return this.board(leagueId, kind, userId);
   }
 
   /**

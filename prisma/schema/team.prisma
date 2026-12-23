@@ -49,6 +49,7 @@ model Team {
   taxOverrides             TaxHistoryOverride[]
 
   draftOrderSlots  DraftOrderSlot[]
+  draftPreferences DraftTeamPreference[]
   draftPicksOrigin DraftPick[]       @relation("draftPicksOriginal")
   draftPicksHeld   DraftPick[]       @relation("draftPicksCurrent")
   draftPicksOwed   DraftPick[]       @relation("draftPicksOwed")

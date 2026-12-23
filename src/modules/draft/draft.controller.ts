@@ -30,6 +30,7 @@ import { MakePickDto } from './dto/make-pick.dto';
 import { ReassignPickDto } from './dto/reassign-pick.dto';
 import { SetDraftOrderDto } from './dto/set-draft-order.dto';
 import { SetPickProtectionDto } from './dto/set-pick-protection.dto';
+import { SetDraftPreferencesDto } from './dto/set-draft-preferences.dto';
 import { UpdateDraftDto } from './dto/update-draft.dto';
 
 /** Writing to a draft is a commissioner's job; reading it is league business. */
@@ -300,6 +301,31 @@ export class DraftController {
   // Every member may call it; the service refuses anybody who is not the team
   // on the clock. A commissioner may pick on a team's behalf, which is what
   // 'canManageAnyTeam' says.
+  /** V7 item 24 — the owner's own Auto Pick switch and queue. */
+  @Put('drafts/:kind/preferences')
+  @LeagueAuth()
+  async setPreferences(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+    @Param('kind') kind: string,
+    @Body() body: SetDraftPreferencesDto,
+    @CurrentUser('id') userId: number,
+  ) {
+    const data = await this.liveService.setPreferences(
+      leagueId,
+      parseKind(kind),
+      userId,
+      body,
+    );
+
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: 'Draft settings saved',
+      data,
+    });
+  }
+
   @Post('drafts/:kind/pick')
   @LeagueAuth()
   async makePick(

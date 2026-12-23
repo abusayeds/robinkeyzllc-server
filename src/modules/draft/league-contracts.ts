@@ -40,18 +40,17 @@ export async function copyGlobalContracts(
   return global.length;
 }
 
-/** The league's copy; a league created before copies existed takes one now. */
+/**
+ * The league's copy, read as it stands. V7 item 24: reading never copies —
+ * the league syncs when the commissioner presses Refresh contracts, or
+ * automatically when the startup draft starts.
+ */
 export async function leagueContracts(
-  prisma: PrismaService,
+  prisma: Db,
   leagueId: number,
   seasonStartYear: number,
   playerIds?: number[],
 ) {
-  const has = await prisma.leagueContractReference.findFirst({
-    where: { leagueId },
-    select: { id: true },
-  });
-  if (!has) await copyGlobalContracts(prisma, leagueId, seasonStartYear);
   return prisma.leagueContractReference.findMany({
     where: {
       leagueId,
@@ -86,6 +85,44 @@ export async function refreshLeagueContracts(
     draft?.seasonStartYear ??
     parseSeasonLabel(league.season) ??
     new Date().getUTCFullYear();
-  const copied = await copyGlobalContracts(prisma, leagueId, start);
-  return { copied, refreshedAt: new Date() };
+  const refreshedAt = new Date();
+  const copied = await prisma.$transaction(
+    async (tx) => {
+      const count = await copyGlobalContracts(tx, leagueId, start);
+      await tx.leagueDraft.updateMany({
+        where: { leagueId, kind: DraftKind.startup },
+        data: { contractsSyncedAt: refreshedAt },
+      });
+      return count;
+    },
+    { timeout: 30_000 },
+  );
+  return { copied, refreshedAt };
+}
+
+/**
+ * V7 item 24 — a startup draft starting with contracts never synced copies
+ * them first, so every player has his salary from the first pick.
+ */
+export async function syncContractsAtDraftStart(
+  db: Db,
+  draft: {
+    id: number;
+    leagueId: number;
+    kind: DraftKind;
+    seasonStartYear: number;
+    contractsSyncedAt: Date | null;
+  },
+) {
+  if (draft.kind !== DraftKind.startup || draft.contractsSyncedAt) return null;
+  const copied = await copyGlobalContracts(
+    db,
+    draft.leagueId,
+    draft.seasonStartYear,
+  );
+  await db.leagueDraft.update({
+    where: { id: draft.id },
+    data: { contractsSyncedAt: new Date() },
+  });
+  return copied;
 }

@@ -127,7 +127,12 @@ export class DraftService {
           usedAt: true,
         },
       }),
-      this.poolCounts(leagueId, kind, draft.seasonStartYear),
+      this.poolCounts(
+        leagueId,
+        kind,
+        draft.seasonStartYear,
+        draft.contractsSyncedAt,
+      ),
     ]);
 
     const teamById = new Map(
@@ -441,6 +446,7 @@ export class DraftService {
     leagueId: number,
     kind: DraftKind,
     seasonStartYear: number,
+    contractsSyncedAt: Date | null,
   ) {
     const where = this.poolWhere(kind, seasonStartYear);
 
@@ -459,7 +465,11 @@ export class DraftService {
     // not need it — Rule 11.8's scale sets those.
     const referenced =
       kind === DraftKind.startup
-        ? (await leagueContracts(this.prisma, leagueId, seasonStartYear)).length
+        ? new Set(
+            (await leagueContracts(this.prisma, leagueId, seasonStartYear)).map(
+              (row) => row.playerId,
+            ),
+          ).size
         : 0;
 
     return {
@@ -471,6 +481,13 @@ export class DraftService {
       contractsAvailable: kind === DraftKind.startup ? referenced > 0 : true,
       /** How many players the global database has terms for this season. */
       contractsReferenced: referenced,
+      // V7 item 24 — synced by Refresh contracts or at draft start (or a
+      // copy taken when the league was created).
+      contractsSyncedAt,
+      contractsSynced:
+        kind === DraftKind.startup
+          ? contractsSyncedAt !== null || referenced > 0
+          : true,
     };
   }
 
@@ -555,10 +572,21 @@ export class DraftService {
       contractsByPlayer.set(row.playerId, list);
     }
 
+    const contractsSynced =
+      kind !== DraftKind.startup ||
+      draft.contractsSyncedAt !== null ||
+      references.length > 0 ||
+      (await this.prisma.leagueContractReference.count({
+        where: { leagueId },
+      })) > 0;
+
     return {
       page,
       limit,
       total,
+      // V7 item 24 — false until the league has copied the global contracts,
+      // so a missing salary reads Not synced rather than No contract.
+      contractsSynced,
       // Null when no lines have been synced for the season, which is what a
       // league sees before a backfill. The column is left empty rather than
       // filled with zeros that read as a bad player.
@@ -580,6 +608,12 @@ export class DraftService {
         contract: formatReferenceContract(
           contractsByPlayer.get(player.id) ?? [],
         ),
+        // V7 item 24 — his salary for the draft's season, null for none.
+        salary:
+          contractsByPlayer
+            .get(player.id)
+            ?.find((row) => row.seasonStartYear === draft.seasonStartYear)
+            ?.salary ?? null,
         stats: averages.get(player.id) ?? null,
       })),
     };

@@ -41,15 +41,42 @@ model LeagueDraft {
 
   status DraftStatus @default(scheduled)
 
+  // V7 item 24 — when the league last copied the global contracts (Refresh
+  // contracts, or automatically when the startup draft starts). Null means
+  // never: the pool then reads "Not synced" rather than "No contract".
+  contractsSyncedAt DateTime?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  league League           @relation(fields: [leagueId], references: [id], onDelete: Cascade)
-  slots  DraftOrderSlot[]
+  league      League                @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+  slots       DraftOrderSlot[]
+  preferences DraftTeamPreference[]
 
   // One startup draft and one rookie draft per league year.
   @@unique([leagueId, kind, seasonStartYear])
   @@index([leagueId])
+}
+
+// V7 item 24 — one team's own settings for a draft: the Auto Pick switch (off
+// by default) and its queue, kept on the server so Avora can pick from it.
+model DraftTeamPreference {
+  id      Int @id @default(autoincrement())
+  draftId Int
+  teamId  Int
+
+  // On: Avora picks for the team as soon as its pick comes up. Off: only when
+  // its pick timer runs out.
+  autoPick Boolean @default(false)
+  // Player ids, best first. Avora takes the first one still available.
+  queue    Int[]   @default([])
+
+  updatedAt DateTime @updatedAt
+
+  draft LeagueDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
+  team  Team        @relation(fields: [teamId], references: [id], onDelete: Cascade)
+
+  @@unique([draftId, teamId])
 }
 
 // One row per pick in a draft's order. Rule 12.4 — in Version 1 the

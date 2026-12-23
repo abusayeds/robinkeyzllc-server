@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
+import { playerDeal } from '../../utils/deal';
 import { PlayerStatsService } from '../nba/player-stats.service';
 
 /**
@@ -151,7 +152,8 @@ export class PlayerProfileService {
       this.stats.seasonAverages([playerId], seasonStartYear),
     ]);
 
-    const contract = membership?.contracts[0] ?? null;
+    // V7 item 15: his current deal with any extension added after it.
+    const contract = playerDeal(membership?.contracts ?? []);
 
     return {
       seasonStartYear,

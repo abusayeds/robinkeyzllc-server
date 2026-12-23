@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { LeaguePlayerStatus, LeagueRole, Prisma } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
+import { playerDeal } from '../../utils/deal';
 import { parseSeasonLabel } from '../../utils/season';
 import { ListOnTradeBlockDto } from './dto/list-on-trade-block.dto';
 
@@ -144,7 +145,8 @@ export class TradeBlockService {
 
   private toEntry(entry: EntryRow, seasonStartYear: number) {
     const leaguePlayer = entry.leaguePlayer;
-    const contract = leaguePlayer.contracts[0] ?? null;
+    // V7 item 15: his current deal with any extension added after it.
+    const contract = playerDeal(leaguePlayer.contracts);
     const thisSeason =
       contract?.years.find(
         (year) => year.seasonStartYear === seasonStartYear,

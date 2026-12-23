@@ -2,6 +2,7 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { LeaguePlayerStatus, RosterSlotType } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
+import { playerDeal } from '../../utils/deal';
 import { parseSeasonLabel } from '../../utils/season';
 import {
   PlayerStatsService,
@@ -94,10 +95,9 @@ export class TradeFinderService {
             endSeasonStartYear: true,
             years: {
               where: { seasonStartYear },
-              select: { salary: true, capHit: true },
+              select: { seasonStartYear: true, salary: true, capHit: true },
             },
           },
-          take: 1,
         },
       },
     });
@@ -113,7 +113,8 @@ export class TradeFinderService {
       : new Map<number, SeasonAverage>();
 
     const players = rows.map((row) => {
-      const contract = row.contracts[0] ?? null;
+      // V7 item 15: an extension adds years after the current deal.
+      const contract = playerDeal(row.contracts);
       const thisSeason = contract?.years[0] ?? null;
       const stats = averages.get(row.playerId) ?? null;
 

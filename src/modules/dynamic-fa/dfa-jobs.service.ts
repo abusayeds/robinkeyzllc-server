@@ -7,12 +7,15 @@ import {
   DfaProfileStatus,
   DfaTemperature,
   FreeAgencyStyle,
+  NewsItemSource,
+  NewsItemType,
   OptionDecision,
   Prisma,
 } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { ContractActionsService } from '../contract-actions/contract-actions.service';
+import { NewsPublisher } from '../news/news.publisher';
 import {
   DAY,
   DfaContextService,
@@ -60,6 +63,7 @@ export class DfaJobsService {
     private readonly contractActions: ContractActionsService,
     private readonly extensions: DfaExtensionsService,
     private readonly snt: DfaTradesService,
+    private readonly news: NewsPublisher,
   ) {}
 
   async dynamicLeagueIds() {
@@ -622,9 +626,11 @@ export class DfaJobsService {
     if (now < clock.optionDeadlineAt) return;
     const market = await this.ctx.market(clock.leagueId, clock.seasonStartYear);
     if (market.optionsDoneAt) return;
+    // V7 item 13: the deadline decides options for the following season.
+    const optionYear = clock.seasonStartYear + 1;
     const years = await this.prisma.contractYear.findMany({
       where: {
-        seasonStartYear: clock.seasonStartYear,
+        seasonStartYear: optionYear,
         optionType: ContractOptionType.player,
         optionDecision: null,
         contract: { leagueId: clock.leagueId, isActive: true },
@@ -636,7 +642,10 @@ export class DfaJobsService {
             id: true,
             teamId: true,
             leaguePlayerId: true,
-            leaguePlayer: { select: { player: { select: { name: true } } } },
+            leaguePlayer: {
+              select: { player: { select: { name: true, position: true } } },
+            },
+            team: { select: { id: true, name: true, abbr: true, logo: true } },
           },
         },
       },
@@ -660,8 +669,36 @@ export class DfaJobsService {
         await this.contractActions.agentDecidesOption(
           clock.leagueId,
           c.id,
-          clock.seasonStartYear,
+          optionYear,
           out ? OptionDecision.declined : OptionDecision.exercised,
+        );
+        // V7 item 13: the decision appears in League News too.
+        const name = c.leaguePlayer.player.name;
+        const season = `${optionYear}-${String((optionYear + 1) % 100).padStart(2, '0')}`;
+        await this.prisma.$transaction((tx) =>
+          this.news.publishSentence(tx, {
+            leagueId: clock.leagueId,
+            type: NewsItemType.market,
+            sourceType: NewsItemSource.playerOption,
+            sourceId: c.id,
+            sentence: out
+              ? `${name} opts out of his ${season} player option and becomes a free agent. The ${c.team.name} hold his rights.`
+              : `${name} opts in to his ${season} player option with the ${c.team.name}.`,
+            team: c.team
+              ? {
+                  teamId: c.team.id,
+                  name: c.team.name,
+                  abbr: c.team.abbr,
+                  logo: c.team.logo,
+                }
+              : null,
+            player: {
+              name,
+              position: c.leaguePlayer.player.position,
+              salary: y.salary,
+              throughSeasonStartYear: out ? null : optionYear,
+            },
+          }),
         );
         await this.notify.teams(
           clock.leagueId,

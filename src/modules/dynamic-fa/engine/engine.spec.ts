@@ -17,6 +17,7 @@ import {
 import {
   extensionAnswer,
   extensionLimit,
+  extensionLimitLabel,
   extensionWindow,
   homeAnswer,
   replyToOffer,
@@ -698,6 +699,38 @@ describe('§5 replies, §8 own window and extensions', () => {
     });
     expect(limit).toBe(21_228_200);
     expect(fromYear1(limit, 2, 'rising', 8)).toEqual([21_228_200, 22_926_456]);
+  });
+
+  it('V7 item 3: the limit line names the rule that set it', () => {
+    // RJ Barrett: 140% of his $29,616,071 = $41,462,499, under his 30% max.
+    const barrett = {
+      finalYearSalary: 29_616_071,
+      leagueAverageSalary: 13_725_000,
+      maxSalary: 49_488_300,
+      rookieExtension: false,
+    };
+    expect(extensionLimit(barrett)).toBe(41_462_499);
+    expect(extensionLimitLabel(barrett, '30% max')).toBe(
+      '140% of current salary',
+    );
+    expect(
+      extensionLimitLabel(
+        { ...barrett, finalYearSalary: 5_000_000 },
+        '25% max',
+      ),
+    ).toBe('140% of league average salary');
+    expect(
+      extensionLimitLabel(
+        { ...barrett, finalYearSalary: 40_000_000 },
+        '30% max (Rose rule)',
+      ),
+    ).toBe('30% max');
+    expect(
+      extensionLimitLabel(
+        { ...barrett, rookieExtension: true },
+        '35% supermax',
+      ),
+    ).toBe('35% max');
   });
 
   it('ask above the limit: Loyal or Wants to win on a contender take the most; others wait', () => {

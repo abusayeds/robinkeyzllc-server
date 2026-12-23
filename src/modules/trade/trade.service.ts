@@ -998,10 +998,11 @@ export class TradeService {
                 tradeAcquiredAt: true,
                 slotType: true,
                 player: { select: { name: true, position: true } },
+                // V7 item 15: the current deal first, then any extension.
                 contracts: {
                   where: { isActive: true },
                   select: { id: true, endSeasonStartYear: true },
-                  take: 1,
+                  orderBy: { startSeasonStartYear: 'asc' },
                 },
               },
             },
@@ -1054,7 +1055,13 @@ export class TradeService {
         .filter((asset) => asset.leaguePlayer)
         .map((asset) => [
           asset.leaguePlayer!.player.name,
-          asset.leaguePlayer!.contracts[0]?.endSeasonStartYear ?? null,
+          asset.leaguePlayer!.contracts.length
+            ? Math.max(
+                ...asset.leaguePlayer!.contracts.map(
+                  (c) => c.endSeasonStartYear,
+                ),
+              )
+            : null,
         ]),
     );
 
@@ -1859,8 +1866,10 @@ export class TradeService {
             tradeAcquiredAt: true,
             slotType: true,
             player: { select: { name: true } },
+            // V7 item 15: this season's cap hit is on his current deal, not
+            // on an extension that starts later.
             contracts: {
-              where: { isActive: true },
+              where: { isActive: true, years: { some: { seasonStartYear } } },
               select: {
                 years: {
                   where: { seasonStartYear },

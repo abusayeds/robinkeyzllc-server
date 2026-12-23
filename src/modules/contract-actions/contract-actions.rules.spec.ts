@@ -255,7 +255,10 @@ describe('3.5 Team options', () => {
         ?.seasonStartYear,
     ).toBe(2028);
   });
-  it('veteran option: from the day after the Finals to the option deadline', () => {
+  // V7 item 13: the 2027-28 option is decided in the 2026-27 league year,
+  // through that year's option deadline (May 10, 2026 on the default
+  // calendar), to the end of that day Eastern.
+  it('veteran option: decided in the league year before, until its deadline', () => {
     const vet = player({
       contract: contract({
         endSeasonStartYear: 2027,
@@ -275,10 +278,14 @@ describe('3.5 Team options', () => {
         ],
       }),
     });
-    expect(teamOptionAction(vet, dates, on('2027-04-04'))).toBeNull();
-    expect(teamOptionAction(vet, dates, on('2027-04-05'))?.state).toBe('shown');
-    expect(teamOptionAction(vet, dates, on('2027-05-10'))?.state).toBe('shown');
-    expect(teamOptionAction(vet, dates, on('2027-05-11'))?.state).toBe(
+    expect(teamOptionAction(vet, dates, on('2026-04-18'))).toBeNull();
+    expect(teamOptionAction(vet, dates, on('2026-04-19'))?.state).toBe('shown');
+    expect(teamOptionAction(vet, dates, on('2026-05-10'))?.state).toBe('shown');
+    // 11 PM Eastern on the deadline day is still that day, league time.
+    expect(
+      teamOptionAction(vet, dates, new Date('2026-05-11T03:00:00.000Z'))?.state,
+    ).toBe('shown');
+    expect(teamOptionAction(vet, dates, on('2026-05-11'))?.state).toBe(
       'disabled',
     );
   });

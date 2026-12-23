@@ -100,6 +100,35 @@ export function extensionLimit(input: {
 }
 
 /**
+ * V7 item 3: the rule that set the Year 1 limit, for the "Year 1 limit"
+ * line: 140% of his current salary, 140% of the league average salary, or
+ * his max tier (`maxRule`, such as "30% max").
+ */
+export function extensionLimitLabel(
+  input: {
+    finalYearSalary: number;
+    leagueAverageSalary: number;
+    maxSalary: number;
+    rookieExtension: boolean;
+  },
+  maxRule: string,
+): string {
+  const tier =
+    maxRule === '35% supermax'
+      ? '35% max'
+      : maxRule.startsWith('30% max')
+        ? '30% max'
+        : maxRule;
+  if (input.rookieExtension) return tier;
+  const bySalary = input.finalYearSalary * 1.4;
+  const byAverage = input.leagueAverageSalary * 1.4;
+  if (Math.round(Math.max(bySalary, byAverage)) >= input.maxSalary) return tier;
+  return bySalary >= byAverage
+    ? '140% of current salary'
+    : '140% of league average salary';
+}
+
+/**
  * Whether he accepts an extension offer.
  *
  * Ask at or below the limit: when the offer's value reaches his ask (home

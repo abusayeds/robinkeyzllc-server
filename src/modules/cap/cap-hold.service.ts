@@ -324,6 +324,23 @@ export class CapHoldService {
     const db = tx ?? this.prisma;
     const season = seasonStartYear ?? (await this.currentSeason(leagueId));
 
+    // V7 item 15: a player under contract for the season (an agreed
+    // extension) carries no hold for it.
+    await db.capHold.deleteMany({
+      where: {
+        leagueId,
+        seasonStartYear: season,
+        leaguePlayer: {
+          contracts: {
+            some: {
+              isActive: true,
+              years: { some: { seasonStartYear: season } },
+            },
+          },
+        },
+      },
+    });
+
     const holds = await db.capHold.findMany({
       where: {
         leagueId,

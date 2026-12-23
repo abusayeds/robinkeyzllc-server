@@ -24,11 +24,12 @@ import { DpeService } from '../dpe/dpe.service';
 import type { ActionState } from '../dpe/dpe.rules';
 import { FreeAgencyService } from '../free-agency/free-agency.service';
 import { NewsPublisher } from '../news/news.publisher';
-import { dayAfter, ruleDatesFor, type RuleDates } from '../league/rule-dates';
+import { ruleDatesFor, type RuleDates } from '../league/rule-dates';
 import {
   isFirstRoundRookie,
   menuFor,
   openOptions,
+  optionDeadlineEnd,
   type ActionKey,
   type ContractView,
   type DatesFor,
@@ -554,10 +555,21 @@ export class ContractActionsService {
     decision: OptionDecision,
   ) {
     const { year } = await this.seasonOf(leagueId);
-    await this.applyOption(leagueId, contractId, optionYear, decision, true, year);
+    await this.applyOption(
+      leagueId,
+      contractId,
+      optionYear,
+      decision,
+      true,
+      year,
+    );
     await this.prisma.contractYear.updateMany({
       where: { contractId, seasonStartYear: optionYear },
-      data: { optionDecision: decision, optionDecidedAt: new Date(), optionAutoDecided: true },
+      data: {
+        optionDecision: decision,
+        optionDecidedAt: new Date(),
+        optionAutoDecided: true,
+      },
     });
   }
 
@@ -1074,7 +1086,7 @@ export class ContractActionsService {
         datesByLeague.set(c.leagueId, entry);
       }
       const window = openOptions(this.toContractView(c), entry.dates)[0];
-      if (!window || now < dayAfter(window.deadline)) continue;
+      if (!window || now < optionDeadlineEnd(window.deadline)) continue;
       seen.add(c.id);
       try {
         await this.applyOption(

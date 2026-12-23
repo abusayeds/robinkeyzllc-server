@@ -38,6 +38,7 @@ import {
   extensionAnswer,
   extensionKindFor,
   extensionLimit,
+  extensionLimitLabel,
   extensionWindow,
 } from './engine/negotiation';
 import {
@@ -225,12 +226,13 @@ export class DfaExtensionsService {
       signAndTrade: false,
       rookieExtension: kind === 'rookie',
     });
-    const limit = extensionLimit({
+    const limitInput = {
       finalYearSalary,
       leagueAverageSalary: cap.averagePlayerSalary,
       maxSalary: max.amount,
       rookieExtension: kind === 'rookie',
-    });
+    };
+    const limit = extensionLimit(limitInput);
     const yearsLeft = contract.endSeasonStartYear - clock.seasonStartYear + 1;
     const length = lengthLimits({
       dealKind: kind === 'rookie' ? 'rookieExtension' : 'veteranExtension',
@@ -292,6 +294,8 @@ export class DfaExtensionsService {
       isTop15: priced.isTop15,
       limit,
       limitRule: max.rule,
+      // V7 item 3: the rule that set the limit, for the Year 1 limit line.
+      limitLabel: extensionLimitLabel(limitInput, max.rule),
       max: max.amount,
       rules,
       wants,
@@ -399,7 +403,7 @@ export class DfaExtensionsService {
       yearsWanted: s.wants,
       wantsOption: s.wantsOption,
       limit: s.limit,
-      limitRule: s.limitRule,
+      limitRule: s.limitLabel,
       max: s.max,
       startSeason: s.startSeason,
       rules: s.rules,
@@ -438,18 +442,14 @@ export class DfaExtensionsService {
     };
   }
 
-  /** Live check: exact gap to his ask (§20). */
-  liveCheck(s: { ask: number }, value: number, aav: number) {
-    if (value >= s.ask)
-      return {
-        ok: true,
-        text: `Average ${money(aav)} per year: meets his ask.`,
-      };
-    const gap = Math.round(((s.ask - value) / s.ask) * 100);
-    return {
-      ok: false,
-      text: `Average ${money(aav)} per year: ${gap}% below his ask.`,
-    };
+  /**
+   * Live check (§20). V7 item 4: pass or fail only. No percentage and no
+   * offer value, so ticking terms on and off can't reveal the hidden
+   * adjustments (team option, home team, Loyal, motivation).
+   */
+  liveCheck(s: { ask: number }, value: number) {
+    if (value >= s.ask) return { ok: true, text: 'Meets his ask.' };
+    return { ok: false, text: 'Below his ask. He’ll turn this down.' };
   }
 
   async preview(
@@ -468,7 +468,7 @@ export class DfaExtensionsService {
       problems,
       // The Fix to nearest legal amounts button (§20).
       fixed: problems.length ? fixToLegal(input.salaries, s.rules) : null,
-      liveCheck: this.liveCheck(s, v.value, v.aav),
+      liveCheck: this.liveCheck(s, v.value),
       capImpact: await this.offers.extensionCapImpact(
         leagueId,
         teamId,
@@ -744,6 +744,14 @@ export class DfaExtensionsService {
           },
         },
         select: { id: true },
+      });
+      // V7 item 15: he is under contract for the extension's seasons, so
+      // the cap hold waiting for the season after his current deal comes off.
+      await tx.capHold.deleteMany({
+        where: {
+          leaguePlayerId: offer.leaguePlayerId,
+          seasonStartYear: { gte: s.startSeason, lte: s.startSeason + last },
+        },
       });
       await tx.leaguePlayer.update({
         where: { id: offer.leaguePlayerId },

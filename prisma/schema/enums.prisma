@@ -398,6 +398,8 @@ enum NewsItemSource {
   // Dynamic Free Agency: an offer (signing, offer sheet, extension), a leak,
   // or a market-wide post keyed on the market row.
   dfaOffer
+  // V7 item 13: the player agent's player option decision, keyed on the contract.
+  playerOption
   dfaLeak
   dfaMarket
 }

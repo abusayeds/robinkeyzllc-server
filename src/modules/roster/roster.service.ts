@@ -8,6 +8,7 @@ import {
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
+import { playerDeal } from '../../utils/deal';
 import { CapService } from '../cap/cap.service';
 import { CapHoldService } from '../cap/cap-hold.service';
 
@@ -512,7 +513,8 @@ export class RosterService {
   }
 
   private toPlayer(row: RosterRow, seasonStartYear: number) {
-    const contract = row.contracts[0] ?? null;
+    // V7 item 15: his current deal with any extension added after it.
+    const contract = playerDeal(row.contracts);
     const thisSeason =
       contract?.years.find((y) => y.seasonStartYear === seasonStartYear) ??
       null;

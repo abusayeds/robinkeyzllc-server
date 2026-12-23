@@ -1,5 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { DraftKind, FreeAgencyOfferStatus, TradeStatus } from '@prisma/client';
+import {
+  DfaOfferKind,
+  DfaOfferStatus,
+  DraftKind,
+  FreeAgencyOfferStatus,
+  TradeStatus,
+} from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { pickLabel, roundLabel } from '../draft/draft.rules';
 
@@ -17,6 +23,7 @@ export type TransactionType =
   | 'Trade Accepted'
   | 'Player Signed'
   | 'Free Agent Signed'
+  | 'Extension Signed'
   | 'Player Waived'
   | 'Player Drafted'
   | 'Draft Pick Traded';
@@ -58,7 +65,7 @@ export class TransactionsService {
     const take = options.take ?? 50;
     const mine = options.teamId ?? null;
 
-    const [trades, signings, waivers, pickEvents, selections] =
+    const [trades, signings, waivers, pickEvents, selections, extensions] =
       await Promise.all([
         this.prisma.trade.findMany({
           where: { leagueId, status: TradeStatus.processed },
@@ -150,7 +157,34 @@ export class TransactionsService {
             draft: { select: { kind: true, seasonStartYear: true } },
           },
         }),
+        // V7 item 15: an agreed extension is a signing of its own.
+        this.prisma.dfaOffer.findMany({
+          where: {
+            leagueId,
+            kind: DfaOfferKind.extension,
+            status: DfaOfferStatus.signed,
+            signedAt: { not: null },
+          },
+          orderBy: { signedAt: 'desc' },
+          take,
+          select: {
+            id: true,
+            teamId: true,
+            salaries: true,
+            signedAt: true,
+            leaguePlayer: { select: { player: { select: { name: true } } } },
+          },
+        }),
       ]);
+
+    const extensionTeams = new Map(
+      (
+        await this.prisma.team.findMany({
+          where: { id: { in: [...new Set(extensions.map((e) => e.teamId))] } },
+          select: { id: true, name: true },
+        })
+      ).map((team) => [team.id, team.name]),
+    );
 
     const items: (TransactionItem & { at: Date })[] = [];
 
@@ -198,6 +232,23 @@ export class TransactionsService {
         at: offer.respondedAt ?? offer.updatedAt,
         mine: mine !== null && offer.team.id === mine,
         teamIds: [offer.team.id],
+      });
+    }
+
+    for (const row of extensions) {
+      if (!row.signedAt) continue;
+      const total = row.salaries.reduce((sum, salary) => sum + salary, 0);
+      const years = row.salaries.length;
+      items.push({
+        id: `extension-${row.id}`,
+        type: 'Extension Signed',
+        category: 'Signings',
+        teams: extensionTeams.get(row.teamId) ?? null,
+        description: `${row.leaguePlayer.player.name} — ${years}-year extension, ${money(total)} total`,
+        date: row.signedAt.toISOString(),
+        at: row.signedAt,
+        mine: mine !== null && row.teamId === mine,
+        teamIds: [row.teamId],
       });
     }
 

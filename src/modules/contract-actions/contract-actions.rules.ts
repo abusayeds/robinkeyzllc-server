@@ -7,6 +7,14 @@ import {
   type RuleDates,
 } from '../league/rule-dates';
 import type { ActionState } from '../dpe/dpe.rules';
+import { etMidnight } from '../dynamic-fa/dfa-context.service';
+
+/**
+ * V7 item 13: an option deadline runs to the end of its day, league time
+ * (Eastern), not to midnight UTC.
+ */
+export const optionDeadlineEnd = (deadline: Date) =>
+  etMidnight(dayAfter(deadline));
 
 /**
  * V6 Part 3 — the Contracts page action menu, as plain functions.
@@ -306,10 +314,13 @@ export type OptionWindow = {
 };
 
 /**
- * The window for a team option on season `optionYear`. Rookie-scale (3rd and
- * 4th year) options: from the start of the league year before it until that
- * league year's Oct 31. Veteran options: from the day after the Finals until
- * the team option deadline (June 29 on the NBA's calendar).
+ * The window for a team option on season `optionYear`.
+ *
+ * V7 item 13: an option decision is always for the following season. The
+ * option on `optionYear` is decided in the league year before it, whatever
+ * date the commissioner sets the deadline to: from the start of that league
+ * year until its Player & Team Option Deadline (rookie-scale 3rd and 4th
+ * year options: its Rookie Scale Team Option Deadline).
  */
 export function optionWindow(
   c: ContractView,
@@ -332,8 +343,8 @@ export function optionWindow(
         seasonStartYear: optionYear,
         salary: year.salary,
         rookie,
-        opens: dayAfter(at(before, CalendarKey.finalsEnd)),
-        deadline: at(dates(optionYear), CalendarKey.teamOptionDeadline),
+        opens: at(before, CalendarKey.leagueYearStart),
+        deadline: at(before, CalendarKey.teamOptionDeadline),
       };
 }
 
@@ -361,7 +372,7 @@ export function teamOptionAction(
     rookie: window.rookie,
     deadline: window.deadline,
   };
-  if (onOrBefore(window.deadline, now)) {
+  if (now < optionDeadlineEnd(window.deadline)) {
     return shown('teamOption', 'Exercise / Decline Team Option', detail);
   }
   return disabled(

@@ -66,10 +66,10 @@ const CONTRACT_TYPES: Record<string, ContractType> = {
  * spelling that works, including ones nobody would type on purpose, so showing
  * their keys would read as nonsense.
  */
-const CONTRACT_TYPE_CHOICES =
+export const CONTRACT_TYPE_CHOICES =
   'Standard, Rookie Scale, Veteran Minimum, Supermax, Two-Way, Non-Guaranteed, Partially Guaranteed';
 
-const SIGNED_VIA_CHOICES =
+export const SIGNED_VIA_CHOICES =
   'Cap Space, Non-Taxpayer MLE, Taxpayer MLE, Room MLE, Bi-Annual Exception, Disabled Player Exception';
 
 /**

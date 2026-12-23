@@ -1,8 +1,14 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { PickProtectionOutcome, Prisma } from '@prisma/client';
+import {
+  LeagueActivityKind,
+  PickFreezeReason,
+  PickProtectionOutcome,
+  Prisma,
+} from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
-import { parseSeasonLabel } from '../../utils/season';
+import { NewsPublisher } from '../news/news.publisher';
+import { parseSeasonLabel, seasonLabel } from '../../utils/season';
 import {
   PickShape,
   UNTRADEABLE_MESSAGE,
@@ -38,7 +44,10 @@ const PICK_RULE_SELECT = {
 
 @Injectable()
 export class DraftPicksService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly news: NewsPublisher,
+  ) {}
 
   /**
    * The league year a league is in. Held as a label on the league row, so it
@@ -265,6 +274,9 @@ export class DraftPicksService {
 
     return {
       currentSeasonStartYear,
+      // V7 item 18 — the Edit dialog's freeze status box reads each team's
+      // recorded Tax Days live, before anything is saved.
+      taxSeasons: taxRows,
       windowDrafts: settings.pickTradingWindowDrafts,
       allowDraftPickTrading: settings.allowDraftPickTrading,
       teams,
@@ -434,6 +446,7 @@ export class DraftPicksService {
     leagueId: number,
     pickId: number,
     input: SetPickProtectionDto,
+    userId: number | null = null,
   ) {
     const pick = await this.pickOrThrow(leagueId, pickId);
 
@@ -444,33 +457,40 @@ export class DraftPicksService {
       );
     }
 
-    if (input.movedToEndOfRound && pick.frozenInSeason === null) {
+    const freeze = await this.freezeChange(leagueId, pick, input);
+    const frozenAfter = freeze
+      ? freeze.data.frozenInSeason
+      : pick.frozenInSeason;
+
+    if (input.movedToEndOfRound && frozenAfter === null) {
       throw new AppError(
         HttpStatus.BAD_REQUEST,
         'Only a frozen pick is moved to the end of the round (Rule 8.13).',
       );
     }
 
-    const movedToEndOfRound = input.movedToEndOfRound ?? pick.movedToEndOfRound;
+    // An unfrozen pick, or a Repeat Taxpayer freeze, is never moved to the end.
+    const movedToEndOfRound =
+      frozenAfter === null ||
+      (freeze?.data.frozenReason ?? pick.frozenReason) ===
+        PickFreezeReason.repeatTaxpayer
+        ? false
+        : (input.movedToEndOfRound ?? pick.movedToEndOfRound);
 
     const clearing =
       input.protectedTopN === null || input.protectedTopN === undefined;
 
     if (clearing) {
-      return this.prisma.draftPick.update({
-        where: { id: pick.id },
-        data: {
-          protectedTopN: null,
-          protectionOutcome: null,
-          protectionFinalYear: null,
-          rolloverTopN: null,
-          convertSecondRounds: null,
-          convertsToPickId: null,
-          owedToTeamId: null,
-          movedToEndOfRound,
-          note:
-            input.note === undefined ? pick.note : input.note?.trim() || null,
-        },
+      return this.save(leagueId, pick.id, freeze, userId, {
+        protectedTopN: null,
+        protectionOutcome: null,
+        protectionFinalYear: null,
+        rolloverTopN: null,
+        convertSecondRounds: null,
+        convertsToPickId: null,
+        owedToTeamId: null,
+        movedToEndOfRound,
+        note: input.note === undefined ? pick.note : input.note?.trim() || null,
       });
     }
 
@@ -550,30 +570,134 @@ export class DraftPicksService {
       }
     }
 
-    return this.prisma.draftPick.update({
-      where: { id: pick.id },
+    return this.save(leagueId, pick.id, freeze, userId, {
+      protectedTopN: input.protectedTopN,
+      protectionOutcome: input.protectionOutcome,
+      protectionFinalYear:
+        input.protectionOutcome === PickProtectionOutcome.rollover
+          ? (input.protectionFinalYear ?? null)
+          : null,
+      rolloverTopN:
+        input.protectionOutcome === PickProtectionOutcome.rollover &&
+        input.rolloverTopN &&
+        input.rolloverTopN !== input.protectedTopN
+          ? input.rolloverTopN
+          : null,
+      convertSecondRounds:
+        input.protectionOutcome === PickProtectionOutcome.convert
+          ? (input.convertSecondRounds ?? 1)
+          : null,
+      convertsToPickId: input.convertsToPickId ?? null,
+      owedToTeamId: input.owedToTeamId ?? null,
+      movedToEndOfRound,
+      note: input.note === undefined ? pick.note : input.note?.trim() || null,
+    });
+  }
+
+  /**
+   * V7 item 18 — what the Edit dialog's freeze section changes, checked.
+   * Null when the request leaves the freeze alone or changes nothing.
+   */
+  private async freezeChange(
+    leagueId: number,
+    pick: {
+      round: number;
+      seasonStartYear: number;
+      frozenInSeason: number | null;
+      frozenReason: PickFreezeReason | null;
+    },
+    input: SetPickProtectionDto,
+  ) {
+    if (input.frozen === undefined) return null;
+
+    if (!input.frozen) {
+      if (pick.frozenInSeason === null) return null;
+      return {
+        kind: LeagueActivityKind.pickUnfreeze,
+        data: { frozenInSeason: null, frozenReason: null },
+      };
+    }
+
+    if (pick.round !== 1) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'Only first-round picks can be frozen.',
+      );
+    }
+    if (!input.frozenReason || !input.frozenInSeason) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'A frozen pick needs a reason and the season whose trade deadline froze it.',
+      );
+    }
+    const current = await this.currentSeasonStartYear(leagueId);
+    if (input.frozenInSeason > current) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'The season frozen must be the current season or an earlier one.',
+      );
+    }
+    if (
+      pick.frozenInSeason === input.frozenInSeason &&
+      (pick.frozenReason ?? PickFreezeReason.secondApron) === input.frozenReason
+    ) {
+      return null;
+    }
+    return {
+      kind: LeagueActivityKind.pickFreeze,
       data: {
-        protectedTopN: input.protectedTopN,
-        protectionOutcome: input.protectionOutcome,
-        protectionFinalYear:
-          input.protectionOutcome === PickProtectionOutcome.rollover
-            ? (input.protectionFinalYear ?? null)
-            : null,
-        rolloverTopN:
-          input.protectionOutcome === PickProtectionOutcome.rollover &&
-          input.rolloverTopN &&
-          input.rolloverTopN !== input.protectedTopN
-            ? input.rolloverTopN
-            : null,
-        convertSecondRounds:
-          input.protectionOutcome === PickProtectionOutcome.convert
-            ? (input.convertSecondRounds ?? 1)
-            : null,
-        convertsToPickId: input.convertsToPickId ?? null,
-        owedToTeamId: input.owedToTeamId ?? null,
-        movedToEndOfRound,
-        note: input.note === undefined ? pick.note : input.note?.trim() || null,
+        frozenInSeason: input.frozenInSeason,
+        frozenReason: input.frozenReason,
       },
+    };
+  }
+
+  /**
+   * Writes the edit, and with a freeze or unfreeze also the league activity
+   * log entry (V7 item 18), in one transaction.
+   */
+  private async save(
+    leagueId: number,
+    pickId: number,
+    freeze: Awaited<ReturnType<DraftPicksService['freezeChange']>>,
+    userId: number | null,
+    data: Prisma.DraftPickUncheckedUpdateInput,
+  ) {
+    return this.prisma.$transaction(async (tx) => {
+      const updated = await tx.draftPick.update({
+        where: { id: pickId },
+        data: { ...data, ...(freeze?.data ?? {}) },
+        include: {
+          currentTeam: {
+            select: { id: true, name: true, abbr: true, logo: true },
+          },
+          originalTeam: { select: { abbr: true } },
+        },
+      });
+      if (freeze) {
+        const what = `${updated.originalTeam.abbr} ${draftYearLabel(updated.seasonStartYear)} ${roundLabel(updated.round)} pick`;
+        const summary =
+          freeze.kind === LeagueActivityKind.pickFreeze
+            ? `Commissioner freezes the ${what} held by ${updated.currentTeam.name} (${
+                freeze.data.frozenReason === PickFreezeReason.repeatTaxpayer
+                  ? 'Repeat Taxpayer'
+                  : '2nd apron'
+              }, ${seasonLabel(freeze.data.frozenInSeason!)} trade deadline).`
+            : `Commissioner unfreezes the ${what} held by ${updated.currentTeam.name}.`;
+        await this.news.logActivity(tx, {
+          leagueId,
+          kind: freeze.kind,
+          summary,
+          userId,
+          team: {
+            teamId: updated.currentTeam.id,
+            name: updated.currentTeam.name,
+            abbr: updated.currentTeam.abbr,
+            logo: updated.currentTeam.logo,
+          },
+        });
+      }
+      return updated;
     });
   }
 

@@ -119,8 +119,9 @@ export class DraftController {
     @Param('leagueId', ParseIntPipe) leagueId: number,
     @Param('pickId', ParseIntPipe) pickId: number,
     @Body() body: SetPickProtectionDto,
+    @CurrentUser('id') userId: number,
   ) {
-    await this.picksService.setProtection(leagueId, pickId, body);
+    await this.picksService.setProtection(leagueId, pickId, body, userId);
     const data = await this.picksService.inventory(leagueId);
 
     sendResponse(res, {

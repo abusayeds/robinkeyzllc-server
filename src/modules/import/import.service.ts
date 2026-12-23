@@ -19,6 +19,7 @@ import { AverageSalaryService } from '../cap/average-salary.service';
 import { CapHoldService } from '../cap/cap-hold.service';
 import { ParsedCell, parseSalaryCell } from './import.cells';
 import { readImportFile } from './import.csv';
+import { buildImportReadme } from './import.readme';
 import {
   ClassifiedRow,
   classifyRow,
@@ -765,6 +766,8 @@ export class ImportService {
       // Only the header. Example rows in a template get imported by accident,
       // and the client's examples are real players.
       csv: `${header.join(',')}\n`,
+      readmeFilename: `${league.name.replace(/[^\w-]+/g, '-')}-player-import-README.csv`,
+      readme: buildImportReadme(seasons),
     };
   }
 }

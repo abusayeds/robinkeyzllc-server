@@ -9,7 +9,7 @@ import {
   MaxLength,
   Min,
 } from 'class-validator';
-import { PickProtectionOutcome } from '@prisma/client';
+import { PickFreezeReason, PickProtectionOutcome } from '@prisma/client';
 
 /**
  * Rules 12.5-12.7. Sending `protectedTopN: null` clears the protection and
@@ -78,4 +78,27 @@ export class SetPickProtectionDto {
   @Transform(({ value }) => value === true || value === 'true')
   @IsBoolean()
   movedToEndOfRound?: boolean;
+
+  /**
+   * V7 item 18 — a commissioner freezing or unfreezing a first-round pick by
+   * hand, for a league that arrives with picks already frozen. Left out, the
+   * freeze is not touched.
+   */
+  @IsOptional()
+  @Transform(({ value }) => value === true || value === 'true')
+  @IsBoolean()
+  frozen?: boolean;
+
+  /** Required when freezing: 2nd apron or Repeat Taxpayer. */
+  @IsOptional()
+  @IsEnum(PickFreezeReason)
+  frozenReason?: PickFreezeReason;
+
+  /** Required when freezing: the season whose trade deadline froze it. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(2000)
+  @Max(2100)
+  frozenInSeason?: number;
 }

@@ -46,6 +46,24 @@ export class ImportController {
     res.send(csv);
   }
 
+  /** V7 item 16: the README downloaded with the template. */
+  @Get('template/readme')
+  @LeagueAuth(leagueRole.commissioner, leagueRole.coCommissioner)
+  async templateReadme(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+  ) {
+    const { readmeFilename, readme } =
+      await this.importService.template(leagueId);
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${readmeFilename}"`,
+    );
+    res.send(readme);
+  }
+
   @Get()
   @LeagueAuth(leagueRole.commissioner, leagueRole.coCommissioner)
   async current(

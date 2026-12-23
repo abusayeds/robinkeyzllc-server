@@ -376,6 +376,8 @@ enum NewsItemType {
   // Daily) and market updates such as the market temperature.
   leak
   market
+  // V7 — a commissioner action from the league activity log.
+  commissioner
 }
 
 // Reserved for later: every post is standard for now.
@@ -400,6 +402,8 @@ enum NewsItemSource {
   dfaOffer
   // V7 item 13: the player agent's player option decision, keyed on the contract.
   playerOption
+  // V7 — a row of the league activity log.
+  leagueActivity
   dfaLeak
   dfaMarket
 }

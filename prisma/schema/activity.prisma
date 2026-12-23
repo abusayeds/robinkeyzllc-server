@@ -1,0 +1,22 @@
+// V7 — the league activity log: commissioner actions every owner can see,
+// such as resetting the salary cap to the default (item 22) or freezing a
+// draft pick by hand (item 18). Each row is also posted to League News.
+model LeagueActivity {
+  id          Int                @id @default(autoincrement())
+  leagueId    Int
+  kind        LeagueActivityKind
+  summary     String
+  // The commissioner who acted. Kept as a plain id: the log outlives users.
+  createdById Int?
+  createdAt   DateTime           @default(now())
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+
+  @@index([leagueId, createdAt])
+}
+
+enum LeagueActivityKind {
+  capReset
+  pickFreeze
+  pickUnfreeze
+}

@@ -4,7 +4,13 @@ import {
   assertStyleSwitchAllowed,
   styleSwitchState,
 } from '../dynamic-fa/style';
-import { LeagueRole, Prisma, SeasonBlendPreset } from '@prisma/client';
+import {
+  LeagueActivityKind,
+  LeagueRole,
+  Prisma,
+  SeasonBlendPreset,
+} from '@prisma/client';
+import { NewsPublisher } from '../news/news.publisher';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { AppError } from '../../common/errors/appError';
 import { parseSeasonLabel } from '../../utils/season';
@@ -47,6 +53,7 @@ export class LeagueService {
     private readonly averageSalary: AverageSalaryService,
     private readonly taxHistory: TaxHistoryAdminService,
     private readonly capHolds: CapHoldService,
+    private readonly news: NewsPublisher,
   ) {}
   private currentSeason(now = new Date()) {
     const year = now.getFullYear();
@@ -366,6 +373,44 @@ export class LeagueService {
       settings,
       await this.seasonStartYearOf(leagueId),
     );
+  }
+
+  /**
+   * V7 item 22: "Reset to default" sets the league's cap back to the Super
+   * Admin's default for the season. The league's own figures are cleared, so
+   * every threshold is worked out from the default again, calculated cap
+   * holds follow, and the reset is recorded in the league activity log.
+   */
+  async resetSalaryCap(leagueId: number, userId: number) {
+    const seasonStartYear = await this.seasonStartYearOf(leagueId);
+    const before = await this.capService.forLeague(leagueId, seasonStartYear);
+
+    const settings = await this.prisma.leagueSettings.update({
+      where: { leagueId },
+      data: {
+        salaryCap: 0,
+        useCustomCapNumbers: false,
+        customSalaryCap: null,
+        customLuxuryTax: null,
+        customFirstApron: null,
+        customSecondApron: null,
+      },
+    });
+    // Read back after the write: the default is the Super Admin's figure for
+    // this season, or the projection when that season has none yet.
+    const after = await this.capService.forLeague(leagueId, seasonStartYear);
+    const money = (n: number) => `$${Math.round(n).toLocaleString('en-US')}`;
+    await this.prisma.$transaction((tx) =>
+      this.news.logActivity(tx, {
+        leagueId,
+        kind: LeagueActivityKind.capReset,
+        userId,
+        summary: `Commissioner resets the salary cap to the default: ${money(before.salaryCap)} → ${money(after.salaryCap)}.`,
+      }),
+    );
+
+    await this.capHolds.recalculate(leagueId);
+    return this.toSettingsPayload(settings, seasonStartYear);
   }
 
   async members(leagueId: number): Promise<TLeagueMember[]> {

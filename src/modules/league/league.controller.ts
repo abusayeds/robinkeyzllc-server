@@ -111,6 +111,24 @@ export class LeagueController {
     });
   }
 
+  // V7 item 22: the Salary Cap Settings page's "Reset to default".
+  @Post(':leagueId/settings/salary-cap/reset')
+  @LeagueAuth(leagueRole.commissioner, leagueRole.coCommissioner)
+  async resetSalaryCap(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+    @CurrentUser('id') userId: number,
+  ) {
+    const data = await this.leagueService.resetSalaryCap(leagueId, userId);
+
+    sendResponse(res, {
+      statusCode: HttpStatus.OK,
+      success: true,
+      message: 'Salary cap reset to the default',
+      data,
+    });
+  }
+
   @Get(':leagueId/members')
   @LeagueAuth()
   async members(

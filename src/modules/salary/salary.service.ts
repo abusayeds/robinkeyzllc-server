@@ -811,7 +811,7 @@ export class SalaryService {
     );
     const salaryCap = capBySeason.get(first)?.salaryCap ?? 0;
 
-    const [years, dead, holds] = await Promise.all([
+    const [years, dead, holds, later] = await Promise.all([
       this.prisma.contractYear.findMany({
         where: {
           seasonStartYear: { gte: first, lte: last },
@@ -851,14 +851,25 @@ export class SalaryService {
         where: { leagueId, teamId, seasonStartYear: { gte: first, lte: last } },
         _sum: { amount: true },
       }),
+      // V7 item 11 — later seasons carry a hold for every contract that ends
+      // before them, the same cells the Contracts page shows.
+      this.capHolds.laterHolds(leagueId, teamId, first),
     ]);
 
     const deadBySeason = new Map(
       dead.map((row) => [row.seasonStartYear, row._sum.amount ?? 0]),
     );
     const holdsBySeason = new Map(
-      holds.map((row) => [row.seasonStartYear, row._sum.amount ?? 0]),
+      holds
+        .filter((row) => row.seasonStartYear === first)
+        .map((row) => [row.seasonStartYear, row._sum.amount ?? 0]),
     );
+    for (const hold of later) {
+      holdsBySeason.set(
+        hold.seasonStartYear,
+        (holdsBySeason.get(hold.seasonStartYear) ?? 0) + hold.amount,
+      );
+    }
 
     const payrollBySeason = new Map<number, number>();
     const countBySeason = new Map<number, number>();

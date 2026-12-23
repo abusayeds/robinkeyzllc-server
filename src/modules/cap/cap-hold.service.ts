@@ -5,6 +5,7 @@ import {
   LeaguePlayerStatus,
   Prisma,
   QualifyingOfferStatus,
+  RosterSlotType,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../../common/errors/appError';
@@ -33,6 +34,37 @@ export type CapHoldSource = {
   /** A qualifying offer amount, when one was written down. */
   qualifyingOffer: number | null;
 };
+
+/** A hold the books will carry in a later season (V7 item 11). */
+export type ProjectedHold = {
+  leaguePlayerId: number;
+  teamId: number;
+  seasonStartYear: number;
+  amount: number;
+  basis: string;
+  isQualifyingOffer: boolean;
+  /** Shown beneath the amount ("QO $18.7M") so owners see both (item 12). */
+  qualifyingOffer: number | null;
+};
+
+/** One cell of the Contracts grid's later seasons. */
+export type LaterHold = Omit<ProjectedHold, 'teamId' | 'basis'> & {
+  basis: string | null;
+};
+
+/**
+ * Bird years he will have when his contract ends: one more for every season
+ * he plays out with the team before the hold's season. The new league year
+ * adds the one for the season just ended, so a hold for the season after it
+ * reads the same figure before and after the rollover.
+ */
+export function projectedBirdYears(
+  birdYears: number,
+  holdSeason: number,
+  currentSeason: number,
+) {
+  return birdYears + Math.max(0, holdSeason - 1 - currentSeason);
+}
 
 type HoldContext = CapHoldContext & {
   qoPriorSalaryPct: number;
@@ -368,6 +400,7 @@ export class CapHoldService {
     if (holds.length === 0) return { updated: 0 };
 
     const context = await this.contextFor(leagueId, season);
+    const current = await this.currentSeason(leagueId);
     let updated = 0;
     for (const hold of holds) {
       // A hold from before V6 carries only an amount. A non-zero one was
@@ -385,7 +418,13 @@ export class CapHoldService {
 
       const source: CapHoldSource = {
         isTwoWay: false,
-        birdYears: hold.leaguePlayer.birdYears,
+        // A later season's hold reads the Bird years he will have by then
+        // (V7 item 12: a rookie-scale hold is his Bird formula or his QO).
+        birdYears: projectedBirdYears(
+          hold.leaguePlayer.birdYears,
+          season,
+          current,
+        ),
         yearsOfService: hold.leaguePlayer.player.yearsOfService,
         previousSalary: hold.previousSalary,
         offContractType: hold.offContractType,
@@ -407,6 +446,204 @@ export class CapHoldService {
       updated += 1;
     }
     return { updated };
+  }
+
+  /**
+   * V7 item 11 — every player whose contract ends carries a cap hold in the
+   * season after it ends, until he is re-signed or renounced. Worked out from
+   * the cap hold rules whether or not the import wrote a "CH" for him; a
+   * two-way player still carries none.
+   *
+   * Read, not stored: the hold is only a projection until the new league year
+   * creates the real one (`createForNewLeagueYear`), and the books it reads
+   * (his salary, the cap, the rules) can all change before then. A hold the
+   * commissioner typed an amount for wins over the projection; a QO written
+   * on the import is kept as his qualifying offer.
+   *
+   * Only seasons after `currentSeason`: this season's holds are real rows.
+   */
+  async projectedHolds(
+    leagueId: number,
+    currentSeason: number,
+    teamId?: number,
+  ): Promise<ProjectedHold[]> {
+    const contracts = await this.prisma.contract.findMany({
+      where: {
+        leagueId,
+        isActive: true,
+        endSeasonStartYear: { gte: currentSeason },
+        ...(teamId ? { leaguePlayer: { teamId } } : {}),
+      },
+      select: {
+        endSeasonStartYear: true,
+        contractType: true,
+        rfaOnExpiry: true,
+        qualifyingOfferStatus: true,
+        qualifyingOfferAmount: true,
+        declinedOptionAmount: true,
+        years: { select: { seasonStartYear: true, salary: true } },
+        leaguePlayer: {
+          select: {
+            id: true,
+            teamId: true,
+            slotType: true,
+            birdYears: true,
+            player: { select: { yearsOfService: true } },
+          },
+        },
+      },
+    });
+
+    // One deal per player: an extension runs on from the contract it follows,
+    // so the hold comes after the later of the two.
+    const last = new Map<number, (typeof contracts)[number]>();
+    for (const contract of contracts) {
+      const lp = contract.leaguePlayer;
+      if (lp.teamId === null) continue;
+      const seen = last.get(lp.id);
+      if (!seen || contract.endSeasonStartYear > seen.endSeasonStartYear) {
+        last.set(lp.id, contract);
+      }
+    }
+    if (last.size === 0) return [];
+
+    const stored = await this.prisma.capHold.findMany({
+      where: {
+        leagueId,
+        leaguePlayerId: { in: [...last.keys()] },
+        seasonStartYear: { gt: currentSeason },
+      },
+      select: {
+        leaguePlayerId: true,
+        seasonStartYear: true,
+        rule: true,
+        isQualifyingOffer: true,
+        qualifyingOffer: true,
+      },
+    });
+    const storedAt = new Map(
+      stored.map((row) => [
+        `${row.leaguePlayerId}-${row.seasonStartYear}`,
+        row,
+      ]),
+    );
+
+    const contexts = new Map<number, Promise<HoldContext>>();
+    const contextAt = (season: number) => {
+      if (!contexts.has(season)) {
+        contexts.set(season, this.contextFor(leagueId, season));
+      }
+      return contexts.get(season)!;
+    };
+
+    const out: ProjectedHold[] = [];
+    for (const contract of last.values()) {
+      const lp = contract.leaguePlayer;
+      if (
+        contract.contractType === ContractType.twoWay ||
+        lp.slotType === RosterSlotType.twoWay
+      ) {
+        continue;
+      }
+      const season = contract.endSeasonStartYear + 1;
+      const written = storedAt.get(`${lp.id}-${season}`);
+      // The commissioner's own figure is kept as it is.
+      if (written?.rule === CapHoldRule.entered) continue;
+
+      const source: CapHoldSource = {
+        isTwoWay: false,
+        birdYears: projectedBirdYears(lp.birdYears, season, currentSeason),
+        yearsOfService: lp.player.yearsOfService,
+        previousSalary:
+          contract.years.find(
+            (y) => y.seasonStartYear === contract.endSeasonStartYear,
+          )?.salary ?? null,
+        offContractType: contract.contractType,
+        declinedOptionAmount: contract.declinedOptionAmount,
+        isRestricted:
+          (contract.rfaOnExpiry &&
+            contract.qualifyingOfferStatus !==
+              QualifyingOfferStatus.withdrawn) ||
+          !!written?.isQualifyingOffer,
+        qualifyingOffer:
+          contract.qualifyingOfferAmount ??
+          (written?.isQualifyingOffer ? written.qualifyingOffer : null),
+      };
+      const result = this.calculate(source, await contextAt(season));
+      if (result.rule === null) continue;
+      out.push({
+        leaguePlayerId: lp.id,
+        teamId: lp.teamId as number,
+        seasonStartYear: season,
+        amount: result.amount,
+        basis: result.basis,
+        isQualifyingOffer: source.isRestricted,
+        qualifyingOffer: result.qualifyingOffer,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * A team's holds for the seasons after this one, as the Contracts page and
+   * the multi-season view read them: the projections above, plus any stored
+   * hold they don't replace (a commissioner's figure, or rights the team
+   * still holds with no contract).
+   */
+  async laterHolds(
+    leagueId: number,
+    teamId: number,
+    currentSeason: number,
+  ): Promise<LaterHold[]> {
+    const [projected, stored] = await Promise.all([
+      this.projectedHolds(leagueId, currentSeason, teamId),
+      this.prisma.capHold.findMany({
+        where: { leagueId, teamId, seasonStartYear: { gt: currentSeason } },
+        select: {
+          leaguePlayerId: true,
+          seasonStartYear: true,
+          amount: true,
+          basis: true,
+          isQualifyingOffer: true,
+          qualifyingOffer: true,
+          rule: true,
+        },
+      }),
+    ]);
+    // A projected player's stored rows are his old picture of the same hold,
+    // or a season he is now under contract for; either way the projection
+    // stands in for them, unless the commissioner typed the figure.
+    const projectedPlayers = new Set(projected.map((h) => h.leaguePlayerId));
+    const kept = stored.filter(
+      (row) =>
+        row.rule === CapHoldRule.entered ||
+        !projectedPlayers.has(row.leaguePlayerId),
+    );
+    const keptKeys = new Set(
+      kept.map((row) => `${row.leaguePlayerId}-${row.seasonStartYear}`),
+    );
+    return [
+      ...kept.map((row) => ({
+        leaguePlayerId: row.leaguePlayerId,
+        seasonStartYear: row.seasonStartYear,
+        amount: row.amount,
+        basis: row.basis,
+        isQualifyingOffer: row.isQualifyingOffer,
+        qualifyingOffer: row.qualifyingOffer,
+      })),
+      ...projected
+        .filter(
+          (h) => !keptKeys.has(`${h.leaguePlayerId}-${h.seasonStartYear}`),
+        )
+        .map((h) => ({
+          leaguePlayerId: h.leaguePlayerId,
+          seasonStartYear: h.seasonStartYear,
+          amount: h.amount,
+          basis: h.basis,
+          isQualifyingOffer: h.isQualifyingOffer,
+          qualifyingOffer: h.qualifyingOffer,
+        })),
+    ].sort((a, b) => a.seasonStartYear - b.seasonStartYear);
   }
 
   /**

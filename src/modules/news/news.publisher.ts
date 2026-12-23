@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import {
+  LeagueActivityKind,
   NewsItemSource,
   NewsItemType,
   NotificationType,
@@ -303,6 +304,60 @@ export class NewsPublisher {
         status: null,
       },
     });
+  }
+
+  /**
+   * V7 — writes a row of the league activity log (a commissioner action such
+   * as resetting the salary cap or freezing a pick) and posts it to League
+   * News, inside the caller's transaction.
+   */
+  async logActivity(
+    tx: Prisma.TransactionClient,
+    input: {
+      leagueId: number;
+      kind: LeagueActivityKind;
+      summary: string;
+      userId: number | null;
+      team?: {
+        teamId: number;
+        name: string;
+        abbr: string;
+        logo: string | null;
+      };
+    },
+  ) {
+    const row = await tx.leagueActivity.create({
+      data: {
+        leagueId: input.leagueId,
+        kind: input.kind,
+        summary: input.summary,
+        createdById: input.userId,
+      },
+      select: { id: true },
+    });
+    await this.write(tx, {
+      leagueId: input.leagueId,
+      type: NewsItemType.commissioner,
+      sourceType: NewsItemSource.leagueActivity,
+      sourceId: row.id,
+      payload: {
+        teams: input.team
+          ? [
+              {
+                ...input.team,
+                players: [],
+                picks: [],
+                capBefore: null,
+                capAfter: null,
+                capSpaceAfter: null,
+              },
+            ]
+          : [],
+        summary: input.summary,
+        status: null,
+      },
+    });
+    return row;
   }
 
   /**

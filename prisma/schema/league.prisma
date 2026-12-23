@@ -39,6 +39,7 @@ model League {
   tradeExceptions          TradeException[]
   tradeBlockEntries        TradeBlockEntry[]
   drafts                   LeagueDraft[]
+  activities               LeagueActivity[]
   draftPicks               DraftPick[]
   hardCaps                 TeamHardCap[]
   averageSalaries          LeagueAverageSalary[]

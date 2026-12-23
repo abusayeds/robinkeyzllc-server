@@ -280,6 +280,7 @@ export class RosterService {
           id: true,
           amount: true,
           isQualifyingOffer: true,
+          qualifyingOffer: true,
           rule: true,
           basis: true,
           previousSalary: true,
@@ -297,17 +298,8 @@ export class RosterService {
       }),
       // V6 (client notes page 39) — a hold sits in his row in every season
       // the team holds his rights without a contract, not only this one.
-      this.prisma.capHold.findMany({
-        where: { leagueId, teamId, seasonStartYear: { gt: seasonStartYear } },
-        select: {
-          leaguePlayerId: true,
-          seasonStartYear: true,
-          amount: true,
-          basis: true,
-          isQualifyingOffer: true,
-        },
-        orderBy: { seasonStartYear: 'asc' },
-      }),
+      // V7 item 11 — and in the season after every contract ends.
+      this.capHolds.laterHolds(leagueId, teamId, seasonStartYear),
     ]);
 
     const players = rows.map((row) => this.toPlayer(row, seasonStartYear));
@@ -388,6 +380,7 @@ export class RosterService {
           amount: row.amount,
           basis: row.basis,
           isQualifyingOffer: row.isQualifyingOffer,
+          qualifyingOffer: row.qualifyingOffer,
         })),
         ...laterHolds,
       ],

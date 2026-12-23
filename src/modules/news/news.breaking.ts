@@ -188,6 +188,10 @@ export function autoHeadline(
         : 'Commissioner vetoes trade';
     }
 
+    // V7 — the league activity log: the action's own sentence.
+    case NewsItemType.commissioner:
+      return payload.summary ?? 'Commissioner update';
+
     // Dynamic Free Agency posts carry their own sentence in the summary.
     case NewsItemType.leak:
     case NewsItemType.market:

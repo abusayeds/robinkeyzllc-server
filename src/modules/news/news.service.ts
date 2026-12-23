@@ -65,6 +65,8 @@ const CATEGORY_OF: Record<NewsItemType, NewsCategory> = {
   draftPick: 'Draft',
   // V5 — a Repeat Taxpayer pill changed after the import deadline.
   taxHistory: 'Commissioner',
+  // V7 — the league activity log (cap reset, manual pick freezes).
+  commissioner: 'Commissioner',
   // Dynamic Free Agency: insider leaks, and market updates.
   leak: 'Leak',
   market: 'League Update',

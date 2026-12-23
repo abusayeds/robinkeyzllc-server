@@ -9,6 +9,11 @@
  *
  * The 0.8333, 2.1667 and 3.3333 per-team values reproduce the PDF's table
  * for both league sizes (#25/#65/#100 in 30 teams, #10/#26/#40 in 12).
+ *
+ * V7 (item 1): below the last anchor the curve does not stay flat. A fixed
+ * anchor at 13 players per team sits at the player's own minimum for his
+ * years of service: from the last anchor to it the share slides on a
+ * straight line down to his minimum, and at or past it he asks his minimum.
  */
 
 export type PayAnchor = { perTeam: number; pct: number };
@@ -23,6 +28,9 @@ export const DEFAULT_PAY_CURVE: PayAnchor[] = [
   { perTeam: 7.1, pct: 6 },
   { perTeam: 10, pct: 2.5 },
 ];
+
+/** V7 item 1: the minimum anchor, 13 players per team (#78 in 6 teams). */
+export const MINIMUM_ANCHOR_PER_TEAM = 13;
 
 /** Reads anchors from stored JSON, or the defaults when it is not usable. */
 export function readPayCurve(raw: unknown): PayAnchor[] {
@@ -86,13 +94,42 @@ export function placeAnchors(
     });
 }
 
-/** Share of cap (percent) for a blended score. */
-export function payCurvePct(score: number, placed: PlacedAnchor[]): number {
+/**
+ * The minimum anchor's score in a league of `teamCount` teams: the score at
+ * position 13 × teams. Past the end of the list it takes the last score.
+ */
+export function minimumAnchorScore(
+  scores: number[],
+  teamCount: number,
+): { position: number; score: number } | null {
+  const sorted = [...scores].sort((a, b) => b - a);
+  if (sorted.length === 0) return null;
+  const position = anchorPosition(MINIMUM_ANCHOR_PER_TEAM, teamCount);
+  return { position, score: sorted[Math.min(sorted.length, position) - 1] };
+}
+
+/**
+ * Share of cap (percent) for a blended score. With `minimum` (V7 item 1:
+ * the minimum anchor's score and his minimum as a share of the cap), a score
+ * below the last anchor slides down to his minimum instead of staying flat.
+ */
+export function payCurvePct(
+  score: number,
+  placed: PlacedAnchor[],
+  minimum?: { score: number; pct: number } | null,
+): number {
   if (placed.length === 0) return 0;
   const first = placed[0];
   const last = placed[placed.length - 1];
   if (score >= first.score) return first.pct;
-  if (score <= last.score) return last.pct;
+  if (score <= last.score) {
+    if (!minimum || minimum.pct >= last.pct) return last.pct;
+    if (score <= minimum.score) return minimum.pct;
+    const span = last.score - minimum.score;
+    if (span <= 0) return minimum.pct;
+    const t = (score - minimum.score) / span;
+    return minimum.pct + t * (last.pct - minimum.pct);
+  }
 
   for (let i = 0; i < placed.length - 1; i += 1) {
     const hi = placed[i];

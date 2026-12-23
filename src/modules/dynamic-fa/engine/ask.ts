@@ -25,6 +25,8 @@ export type MarketValue = {
   source: 'payCurve' | 'minimum';
   blendedScore: number | null;
   askUsesPreviousSeason: boolean;
+  /** V7 item 1: priced on the curve with the minimum anchor. */
+  curve?: 'v7';
 };
 
 export type Temperature = 'hot' | 'normal' | 'cold';
@@ -104,6 +106,7 @@ export function computeAsk(input: AskInput): Ask {
         source: 'minimum',
         blendedScore: null,
         askUsesPreviousSeason: value.askUsesPreviousSeason,
+        curve: 'v7',
       },
       temperaturePct: 0,
       temperature,
@@ -132,6 +135,7 @@ export function computeAsk(input: AskInput): Ask {
       source: 'payCurve',
       blendedScore: value.blendedScore,
       askUsesPreviousSeason: value.askUsesPreviousSeason,
+      curve: 'v7',
     },
     temperaturePct,
     temperature,

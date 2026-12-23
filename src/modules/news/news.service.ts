@@ -1,5 +1,5 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { NewsItemTier, NewsItemType, NotificationType } from '@prisma/client';
+import { NewsItemTier, NewsItemType } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { excerptOf, type NewsPayload } from './news.breaking';
@@ -12,7 +12,7 @@ import { excerptOf, type NewsPayload } from './news.breaking';
  * every category the screen names maps onto one of them:
  *
  * - Trade, Signing, Leak, Waiver, Draft → the transactions feed
- * - Commissioner                  → announcements sent to the league
+ * - Commissioner                  → commissioner posts (tax history)
  * - League Update                 → dates on the league calendar
  *
  * Nothing here is generated. An item exists because a move was processed, a
@@ -183,7 +183,6 @@ export class NewsService {
           (t) => CATEGORY_OF[t] === category,
         )
       : null;
-    const wantNotices = !category || category === 'Commissioner';
     const wantDates = !category || category === 'League Update';
     const league = await this.prisma.league.findFirst({
       where: { id: leagueId, isDeleted: false },
@@ -198,7 +197,10 @@ export class NewsService {
       select: { teamId: true },
     });
 
-    const [posts, announcements, dates] = await Promise.all([
+    // V6 7.1 — the bell's announcements are not read here: each is either a
+    // personal notice (a team or role assigned to this user) or the push
+    // copy of a post already in this feed, which printed it twice.
+    const [posts, dates] = await Promise.all([
       // Transactions now write their own post when they happen, with the cap
       // figures as they were at the time. The transactions feed is no longer
       // read for them: it describes a move in one line and cannot say which
@@ -212,22 +214,6 @@ export class NewsService {
             },
             orderBy: { createdAt: 'desc' },
             take: LIMIT + 1,
-          }),
-      !wantNotices
-        ? Promise.resolve([])
-        : this.prisma.notification.findMany({
-            // An announcement is sent to every member, so each has their own
-            // row. The viewer's copy is the one to show — reading all of them
-            // would print the same notice once per member.
-            where: { leagueId, userId, type: NotificationType.announcement },
-            orderBy: { createdAt: 'desc' },
-            take: LIMIT + 1,
-            select: {
-              id: true,
-              title: true,
-              detail: true,
-              createdAt: true,
-            },
           }),
       !wantDates
         ? Promise.resolve([])
@@ -271,22 +257,6 @@ export class NewsService {
           tier: post.tier,
           payload,
         },
-      });
-    }
-
-    for (const notice of announcements) {
-      items.push({
-        id: `notice-${notice.id}`,
-        category: 'Commissioner',
-        headline: notice.title,
-        excerpt: notice.detail,
-        body: notice.detail,
-        timestamp: notice.createdAt.toISOString(),
-        tags: ['Commissioner'],
-        teams: [],
-        players: [],
-        alert: false,
-        breaking: null,
       });
     }
 

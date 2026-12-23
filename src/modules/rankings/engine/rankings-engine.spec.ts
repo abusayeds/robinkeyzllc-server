@@ -6,6 +6,7 @@ import { blendScores, blendSeasons } from './blend';
 import {
   anchorPosition,
   DEFAULT_PAY_CURVE,
+  minimumAnchorScore,
   payCurvePct,
   payCurveProblems,
   placeAnchors,
@@ -219,6 +220,39 @@ describe('V6 rankings: pay curve', () => {
     const placed = placeAnchors(DEFAULT_PAY_CURVE, scores, 30);
     expect(payCurvePct(10_000, placed)).toBe(35);
     expect(payCurvePct(-10_000, placed)).toBe(2.5);
+  });
+
+  it('V7: from 10 to 13 per team the share slides to his minimum', () => {
+    // 6 teams: last anchor #60, minimum anchor #78. Player at p scores 400 - p.
+    const scores = Array.from({ length: 400 }, (_, i) => 400 - (i + 1));
+    const placed = placeAnchors(DEFAULT_PAY_CURVE, scores, 6);
+    const min = minimumAnchorScore(scores, 6)!;
+    expect(min.position).toBe(78);
+    const minimum = { score: min.score, pct: 1.5 };
+    expect(payCurvePct(400 - 60, placed, minimum)).toBe(2.5);
+    expect(payCurvePct(400 - 69, placed, minimum)).toBeCloseTo(2);
+    expect(payCurvePct(400 - 78, placed, minimum)).toBe(1.5);
+    // RJ Barrett, #193 in a 6-team league: his minimum.
+    expect(payCurvePct(400 - 193, placed, minimum)).toBe(1.5);
+    // Without a minimum the old flat 2.5% stays.
+    expect(payCurvePct(400 - 193, placed)).toBe(2.5);
+    expect(anchorPosition(13, 30)).toBe(390);
+    expect(anchorPosition(13, 12)).toBe(156);
+  });
+
+  it('V7: a missed season is left out, the two he has blend 78/22', () => {
+    // Niang: 2026-27 live, no own 2025-26 score, 2024-25 locked.
+    const seasons = blendSeasons({
+      currentSeason: 2026,
+      liveCounts: true,
+      liveScore: 10,
+      locked: [{ season: 2024, score: 0 }],
+    });
+    const out = blendScores(seasons, 'nbaStyle')!;
+    expect(out.parts.map((p) => [p.season, p.pct])).toEqual([
+      [2026, 78],
+      [2024, 22],
+    ]);
   });
 
   it('rejects a curve whose share rises with position', () => {

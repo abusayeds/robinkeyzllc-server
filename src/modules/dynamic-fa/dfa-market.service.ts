@@ -308,6 +308,7 @@ export class DfaMarketService {
       input.f.playerId,
       preset,
       Math.max(2, teamCount),
+      cap.salaryCap > 0 ? (minimum / cap.salaryCap) * 100 : undefined,
     );
     const ask = computeAsk({
       value,
@@ -647,19 +648,21 @@ export class DfaMarketService {
    * daily drops already applied are kept; only the dollars are worked out
    * again. A profile on the in-season minimum track stays there. Returns how
    * many profiles were re-priced.
+   *
+   * V7 item 1: the same catch-up runs once more for profiles priced before
+   * the minimum anchor (13 players per team) was added to the curve.
    */
   async repriceToV6(marketId: number, now = new Date()) {
     const all = await this.prisma.dfaProfile.findMany({
       where: { marketId, status: DfaProfileStatus.onMarket },
     });
-    // Only a V6 basis carries askUsesPreviousSeason (the old model also had
-    // a 'minimum' source, so the source alone can't tell them apart).
-    const isV6 = (basis: Prisma.JsonValue) =>
+    // Only a basis priced on the V7 curve carries curve: 'v7'.
+    const isCurrent = (basis: Prisma.JsonValue) =>
       typeof basis === 'object' &&
       basis !== null &&
       !Array.isArray(basis) &&
-      'askUsesPreviousSeason' in basis;
-    const stale = all.filter((p) => !isV6(p.marketBasis));
+      (basis as { curve?: unknown }).curve === 'v7';
+    const stale = all.filter((p) => !isCurrent(p.marketBasis));
     if (!stale.length) return 0;
 
     const market = await this.prisma.dfaMarket.findUniqueOrThrow({

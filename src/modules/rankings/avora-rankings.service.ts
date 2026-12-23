@@ -12,6 +12,7 @@ import { BalldontlieClient } from '../nba/balldontlie.client';
 import {
   CATEGORIES,
   Category,
+  CategoryWeightSet,
   readWeights,
   SeasonLine,
   STARTING_WEIGHTS,
@@ -36,6 +37,8 @@ import {
   payCurveProblems,
   payCurvePct,
   placeAnchors,
+  minimumAnchorScore,
+  MINIMUM_ANCHOR_PER_TEAM,
   readPayCurve,
 } from './engine/pay-curve';
 import { gScoreWeights, GameLine, weeklyTotals } from './engine/weights';
@@ -98,17 +101,26 @@ function zColumns(z: Record<Category, number>): ZColumns {
   };
 }
 
-function zFromRow(row: ZColumns): Record<Category, number | null> {
+/**
+ * V7 item 5: the category columns as they count toward the score, capped
+ * score × the season's weight, so a row adds up to its score.
+ */
+function zFromRow(
+  row: ZColumns,
+  weights: CategoryWeightSet,
+): Record<Category, number | null> {
+  const w = (value: number | null, category: Category) =>
+    value === null ? null : round(value * weights[category], 4);
   return {
-    pts: row.zPts,
-    reb: row.zReb,
-    ast: row.zAst,
-    stl: row.zStl,
-    blk: row.zBlk,
-    fg3m: row.zFg3m,
-    to: row.zTo,
-    fgPct: row.zFgPct,
-    ftPct: row.zFtPct,
+    pts: w(row.zPts, 'pts'),
+    reb: w(row.zReb, 'reb'),
+    ast: w(row.zAst, 'ast'),
+    stl: w(row.zStl, 'stl'),
+    blk: w(row.zBlk, 'blk'),
+    fg3m: w(row.zFg3m, 'fg3m'),
+    to: w(row.zTo, 'to'),
+    fgPct: w(row.zFgPct, 'fgPct'),
+    ftPct: w(row.zFtPct, 'ftPct'),
   };
 }
 
@@ -958,7 +970,7 @@ export class AvoraRankingsService {
         contractRank: row.contractRank,
         contractScore: row.contractScore,
         contractSource: row.contractSource,
-        categories: zFromRow(row),
+        categories: zFromRow(row, weights),
       })),
     };
   }
@@ -1049,11 +1061,15 @@ export class AvoraRankingsService {
    * V6 Phase 2: his contract value as a share of the cap (PDF pages 6-9):
    * the blended score placed on the pay curve for a league of `teamCount`
    * teams. Null share = unranked (asks his minimum).
+   *
+   * V7 item 1: `minimumPctOfCap` is his own minimum as a share of the cap.
+   * Below the last anchor the share slides to it at 13 players per team.
    */
   async contractValue(
     playerId: number,
     preset: BlendPreset,
     teamCount: number,
+    minimumPctOfCap?: number,
   ): Promise<PayCurveValue> {
     const player = await this.prisma.player.findUnique({
       where: { id: playerId },
@@ -1099,12 +1115,19 @@ export class AvoraRankingsService {
     if (!blend) return unranked(askUsesPreviousSeason);
 
     const settings = await this.settings();
-    const placed = placeAnchors(
-      settings.payCurve,
-      await this.curveScores(),
-      teamCount,
+    const scores = await this.curveScores();
+    const placed = placeAnchors(settings.payCurve, scores, teamCount);
+    const minimumAnchor =
+      minimumPctOfCap !== undefined
+        ? minimumAnchorScore(scores, teamCount)
+        : null;
+    const pct = payCurvePct(
+      blend.score,
+      placed,
+      minimumAnchor
+        ? { score: minimumAnchor.score, pct: minimumPctOfCap as number }
+        : null,
     );
-    const pct = payCurvePct(blend.score, placed);
     const parts = blend.parts
       .map((p) => `${seasonText(p.season)} ${p.pct}%`)
       .join(' · ');
@@ -1150,6 +1173,17 @@ export class AvoraRankingsService {
       seasons,
     );
 
+    // V7 item 5: each season's category scores carry that season's weights.
+    const weightCache = new Map<number, CategoryWeightSet>();
+    for (const season of new Set([
+      ...(live ? [live.season] : []),
+      ...seasons.map((s) => s.season),
+    ])) {
+      weightCache.set(season, (await this.weightsFor(season)).weights);
+    }
+    const weightsOf = (season: number) =>
+      weightCache.get(season) ?? { ...STARTING_WEIGHTS };
+
     // The one rank the card shows: Live Rank in season, the locked rank in
     // the offseason, with the matching nine category scores.
     const mode = await this.mode();
@@ -1165,7 +1199,7 @@ export class AvoraRankingsService {
             rank: live.liveRank,
             score: live.score,
             gamesPlayed: live.gamesPlayed,
-            categories: zFromRow(live),
+            categories: zFromRow(live, weightsOf(live.season)),
           }
         : lockedRow
           ? {
@@ -1174,7 +1208,7 @@ export class AvoraRankingsService {
               rank: lockedRow.contractRank,
               score: lockedRow.score,
               gamesPlayed: lockedRow.gamesPlayed,
-              categories: zFromRow(lockedRow),
+              categories: zFromRow(lockedRow, weightsOf(lockedRow.season)),
             }
           : null;
 
@@ -1192,7 +1226,7 @@ export class AvoraRankingsService {
             contractRank: live.contractRank,
             contractScore: live.contractScore,
             contractSource: live.contractSource,
-            categories: zFromRow(live),
+            categories: zFromRow(live, weightsOf(live.season)),
           }
         : null,
       seasons: seasons.map((s) => ({
@@ -1205,7 +1239,7 @@ export class AvoraRankingsService {
         contractScore: s.contractScore,
         contractSource: s.contractSource,
         carriedFromSeason: s.carriedFromSeason,
-        categories: zFromRow(s),
+        categories: zFromRow(s, weightsOf(s.season)),
       })),
       // "Ask based on previous season" while the ask leaves out this season.
       // Only in season: in the offseason the locked season is "this season".
@@ -1241,6 +1275,7 @@ export class AvoraRankingsService {
       scores = rows.map((r) => r.score as number);
     }
     const placed = placeAnchors(settings.payCurve, scores, teamCount);
+    const minimum = minimumAnchorScore(scores, teamCount);
     return {
       mode: mode?.mode ?? null,
       season: mode?.season ?? null,
@@ -1253,6 +1288,12 @@ export class AvoraRankingsService {
         pct: a.pct,
         amount: salaryCap ? Math.round((salaryCap * a.pct) / 100) : null,
       })),
+      // V7 item 1: the fixed anchor where every player reaches his minimum.
+      minimumAnchor: {
+        perTeam: MINIMUM_ANCHOR_PER_TEAM,
+        position: minimum?.position ?? null,
+        score: minimum ? round(minimum.score, 3) : null,
+      },
     };
   }
 

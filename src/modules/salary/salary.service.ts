@@ -720,12 +720,41 @@ export class SalaryService {
    * salary overview, without the contract rows.
    */
   async finances(leagueId: number) {
-    const overview = await this.overview(leagueId);
+    const [overview, slots, settings] = await Promise.all([
+      this.overview(leagueId),
+      // V7 item 10 — the League Overview card shows any team's roster, such
+      // as "15/15, 3 two-way", counted the way the dashboard counts it.
+      this.prisma.leaguePlayer.groupBy({
+        by: ['teamId', 'slotType'],
+        where: {
+          leagueId,
+          status: LeaguePlayerStatus.rostered,
+          teamId: { not: null },
+        },
+        _count: { _all: true },
+      }),
+      this.prisma.leagueSettings.findUnique({
+        where: { leagueId },
+        select: { maxRosterSize: true },
+      }),
+    ]);
+    const rosterOf = (teamId: number) => {
+      let roster = 0;
+      let twoWay = 0;
+      for (const row of slots) {
+        if (row.teamId !== teamId) continue;
+        if (row.slotType === RosterSlotType.twoWay) twoWay += row._count._all;
+        else roster += row._count._all;
+      }
+      return { roster, twoWay };
+    };
     const { salaryCap, luxuryTax, firstApron, secondApron } = overview.cap;
     return {
       seasonStartYear: overview.seasonStartYear,
       lines: { salaryCap, luxuryTax, firstApron, secondApron },
+      maxRosterSize: settings?.maxRosterSize ?? 0,
       teams: overview.teams.map((team) => ({
+        ...rosterOf(team.id),
         id: team.id,
         name: team.name,
         abbr: team.abbr,

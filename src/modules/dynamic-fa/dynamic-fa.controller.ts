@@ -19,6 +19,7 @@ import { sendResponse } from '../../utils/sendResponse';
 import { DfaDecisionsService } from './dfa-decisions.service';
 import { DfaExtensionsService } from './dfa-extensions.service';
 import { DfaJobsService } from './dfa-jobs.service';
+import { DfaMarketService } from './dfa-market.service';
 import { DfaOffersService } from './dfa-offers.service';
 import { DfaSigningService } from './dfa-signing.service';
 import { DfaTradesService } from './dfa-trades.service';
@@ -62,11 +63,30 @@ export class DynamicFaController {
     private readonly extensions: DfaExtensionsService,
     private readonly trades: DfaTradesService,
     private readonly jobs: DfaJobsService,
+    private readonly market: DfaMarketService,
   ) {}
 
   // ---------------------------------------------------------------------------
   // League-wide
   // ---------------------------------------------------------------------------
+
+  /**
+   * V7 item 14 — the player card's contract value zone: "bargain", "fair"
+   * or "overpaid", or null. Never the value or the ratio.
+   */
+  @Get('contract-value/:playerId')
+  @LeagueAuth()
+  async contractValue(
+    @Res() res: Response,
+    @Param('leagueId', ParseIntPipe) leagueId: number,
+    @Param('playerId', ParseIntPipe) playerId: number,
+  ) {
+    ok(
+      res,
+      { zone: await this.market.contractValue(leagueId, playerId) },
+      'Contract value retrieved',
+    );
+  }
 
   @Get('status')
   @LeagueAuth()

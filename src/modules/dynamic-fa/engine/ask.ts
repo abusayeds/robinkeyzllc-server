@@ -202,3 +202,22 @@ export function rangeAtLength(
   const f = 1 / (1 + lengthAdjPct / 100);
   return { low: Math.round(range.low * f), high: Math.round(range.high * f) };
 }
+
+/**
+ * V7 item 14 — the player card's contract value zone. His salary (the average
+ * of his remaining years, this season included) against his Avora value (his
+ * extension ask): under 85% a bargain, over 115% overpaid, fair between.
+ * Only the zone leaves the server, never the value or the ratio.
+ */
+export type ContractValueZone = 'bargain' | 'fair' | 'overpaid';
+
+export function contractValueZone(
+  averageSalary: number,
+  avoraValue: number,
+): ContractValueZone | null {
+  if (!(avoraValue > 0) || !(averageSalary > 0)) return null;
+  const ratio = averageSalary / avoraValue;
+  if (ratio < 0.85) return 'bargain';
+  if (ratio > 1.15) return 'overpaid';
+  return 'fair';
+}

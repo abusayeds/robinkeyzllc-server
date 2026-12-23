@@ -7,6 +7,7 @@ import {
   LeaguePlayerStatus,
   Prisma,
   QualifyingOfferStatus,
+  RosterSlotType,
   SeasonBlendPreset,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -20,6 +21,8 @@ import {
 import {
   askingRange,
   computeAsk,
+  contractValueZone,
+  ContractValueZone,
   marketTemperature,
   roundTo100k,
   wantsPlayerOption,
@@ -330,6 +333,73 @@ export class DfaMarketService {
       rankSourceRef: rankSet?.sourceRef ?? null,
       cap,
     };
+  }
+
+  /**
+   * V7 item 14 — where his contract sits against his Avora value: the
+   * extension ask (pay curve on his blend, this league's size and cap, capped
+   * at his max and floored at his minimum, no market temperature). Salary is
+   * the average of his remaining years, this season included.
+   *
+   * Null for a free agent (free agency shows his asking range instead) and a
+   * two-way contract. Only the zone is returned.
+   */
+  async contractValue(
+    leagueId: number,
+    playerId: number,
+    now = new Date(),
+  ): Promise<ContractValueZone | null> {
+    const lp = await this.prisma.leaguePlayer.findUnique({
+      where: { leagueId_playerId: { leagueId, playerId } },
+      select: {
+        id: true,
+        status: true,
+        slotType: true,
+        contracts: {
+          where: { isActive: true },
+          select: {
+            contractType: true,
+            years: { select: { seasonStartYear: true, salary: true } },
+          },
+        },
+      },
+    });
+    if (!lp || lp.status !== LeaguePlayerStatus.rostered) return null;
+    if (
+      lp.slotType === RosterSlotType.twoWay ||
+      lp.contracts.length === 0 ||
+      lp.contracts.some((c) => c.contractType === ContractType.twoWay)
+    ) {
+      return null;
+    }
+
+    const clock = await this.ctx.clock(leagueId, now);
+    const remaining = lp.contracts
+      .flatMap((c) => c.years)
+      .filter((y) => y.seasonStartYear >= clock.seasonStartYear);
+    if (remaining.length === 0) return null;
+    const average =
+      remaining.reduce((sum, y) => sum + y.salary, 0) / remaining.length;
+
+    const f = (await this.facts([lp.id])).get(lp.id);
+    if (!f) return null;
+    // Same timing as his extension ask: the rank season moves to this one
+    // once the regular season is under way.
+    const inSeason = now >= clock.inSeasonAt && now < clock.nextLeagueYearAt;
+    const priced = await this.price({
+      leagueId,
+      seasonStartYear: clock.seasonStartYear,
+      f,
+      now,
+      temperaturePct: 0,
+      temperature: null,
+      forExtension: true,
+      currentSalary:
+        remaining.find((y) => y.seasonStartYear === clock.seasonStartYear)
+          ?.salary ?? null,
+      rankSeason: inSeason ? clock.seasonStartYear : clock.seasonStartYear - 1,
+    });
+    return contractValueZone(average, priced.ask.ask);
   }
 
   // -------------------------------------------------------------------------

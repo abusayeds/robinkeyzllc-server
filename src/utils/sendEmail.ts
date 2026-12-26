@@ -27,19 +27,39 @@ let transporter: nodemailer.Transporter | null = null;
  */
 const getTransporter = (): nodemailer.Transporter => {
   if (!transporter) {
-    transporter = nodemailer.createTransport({
-      service: 'gmail',
-      secure: true,
-      pool: true,
-      maxConnections: 3,
-      auth: {
-        user: process.env.Nodemailer_GMAIL,
-        pass: process.env.Nodemailer_GMAIL_PASSWORD,
-      },
-    });
+    // SMTP_HOST picks a mail service such as Brevo. Hosts like DigitalOcean
+    // block Gmail's ports 465 and 587, but a relay on port 2525 gets through.
+    // Without it, mail goes through Gmail as before.
+    const host = process.env.SMTP_HOST;
+    transporter = host
+      ? nodemailer.createTransport({
+          host,
+          port: Number(process.env.SMTP_PORT ?? 2525),
+          secure: Number(process.env.SMTP_PORT) === 465,
+          pool: true,
+          maxConnections: 3,
+          auth: {
+            user: process.env.SMTP_USER,
+            pass: process.env.SMTP_PASSWORD,
+          },
+        })
+      : nodemailer.createTransport({
+          service: 'gmail',
+          secure: true,
+          pool: true,
+          maxConnections: 3,
+          auth: {
+            user: process.env.Nodemailer_GMAIL,
+            pass: process.env.Nodemailer_GMAIL_PASSWORD,
+          },
+        });
   }
   return transporter;
 };
+
+/** The sender address: EMAIL_FROM when set, else the Gmail account. */
+const sender = (): string | undefined =>
+  process.env.EMAIL_FROM ?? process.env.Nodemailer_GMAIL;
 
 export const closeEmailTransporter = (): void => {
   transporter?.close();
@@ -70,7 +90,7 @@ export const sendRegistrationOtpEmail = async (otp: string, email: string) => {
   </div>`;
 
   await transporter.sendMail({
-    from: process.env.Nodemailer_GMAIL,
+    from: sender(),
     to: email,
     subject: 'Verify your email',
     html: emailContent,
@@ -101,7 +121,7 @@ export const sendForgotPasswordOtpEmail = async (
   </div>`;
 
   await transporter.sendMail({
-    from: process.env.Nodemailer_GMAIL,
+    from: sender(),
     to: email,
     subject: 'Reset Password OTP',
     html: emailContent,

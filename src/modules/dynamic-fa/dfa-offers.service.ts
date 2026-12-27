@@ -1,5 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
+  ContractSource,
   ContractType,
   DfaFunding,
   DfaGroupMode,
@@ -207,6 +208,24 @@ export class DfaOffersService {
   }
 
   /**
+   * V8 item 2: in its first season the own free agent window is closed, except
+   * in an import league. The window is only offered to a player's home team,
+   * and in an import league's first season that home team comes from the
+   * import (an imported contract, or rights held with a cap hold, such as
+   * Brunson). Whether the league was imported is read from its contracts, not
+   * `setupMode`, because imported leagues can still carry the startup default.
+   * A startup league's contracts are `startupSeed`, so it stays closed.
+   */
+  async ownWindowClosed(clock: LeagueClock) {
+    if (!(await this.isFirstSeason(clock))) return false;
+    const imported = await this.prisma.contract.findFirst({
+      where: { leagueId: clock.leagueId, source: ContractSource.import },
+      select: { id: true },
+    });
+    return !imported;
+  }
+
+  /**
    * The mode offer limits follow. V8 item 1: it comes from the league's own
    * calendar only (in-season from Start of Regular Season).
    */
@@ -256,8 +275,9 @@ export class DfaOffersService {
     )!;
     const isHome = profile.homeTeamId === teamId;
     let kind = this.kindFor(clock, isHome);
-    // §16: the own free agent window starts in a league's second season.
-    if (kind === DfaOfferKind.ownWindow && (await this.isFirstSeason(clock)))
+    // §16 + V8 item 2: the own free agent window starts in a league's second
+    // season, except for players on a roster in an import league's import.
+    if (kind === DfaOfferKind.ownWindow && (await this.ownWindowClosed(clock)))
       kind = null;
     const position = await this.ctx.teamPosition(
       leagueId,

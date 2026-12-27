@@ -75,7 +75,7 @@ export const sendRegistrationOtpEmail = async (otp: string, email: string) => {
   const emailContent = `
   <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #f0f0f0; padding: 20px;">
     <h1 style="text-align: center; color: #452778; font-family: 'Times New Roman', Times, serif;">
-      RobinKeyz<span style="color:black; font-size: 0.9em;"> LLC</span>
+      Avora<span style="color:black; font-size: 0.9em;"> Fantasy</span>
     </h1>
     <div style="background-color: white; padding: 20px; border-radius: 5px;">
       <h2 style="color:#d3b06c">Welcome!</h2>
@@ -85,7 +85,7 @@ export const sendRegistrationOtpEmail = async (otp: string, email: string) => {
       </div>
       <p>This OTP will expire in 10 minutes.</p>
       <p>If you did not create an account, please ignore this email.</p>
-      <p>Regards,<br>RobinKeyz LLC Team</p>
+      <p>Regards,<br>Avora Fantasy Team</p>
     </div>
   </div>`;
 
@@ -106,7 +106,7 @@ export const sendForgotPasswordOtpEmail = async (
   const emailContent = `
   <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; background-color: #f0f0f0; padding: 20px;">
     <h1 style="text-align: center; color: #452778; font-family: 'Times New Roman', Times, serif;">
-      RobinKeyz<span style="color:black; font-size: 0.9em;"> LLC</span>
+      Avora<span style="color:black; font-size: 0.9em;"> Fantasy</span>
     </h1>
     <div style="background-color: white; padding: 20px; border-radius: 5px;">
       <h2 style="color:#d3b06c">Hello Dear!</h2>
@@ -116,7 +116,7 @@ export const sendForgotPasswordOtpEmail = async (
       </div>
       <p>This OTP will expire in 10 minutes.</p>
       <p>If you did not request a password reset, no further action is required.</p>
-      <p>Regards,<br>RobinKeyz LLC Team</p>
+      <p>Regards,<br>Avora Fantasy Team</p>
     </div>
   </div>`;
 

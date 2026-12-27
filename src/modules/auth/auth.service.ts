@@ -1,11 +1,12 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { JwtService, type JwtSignOptions } from '@nestjs/jwt';
+import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../../common/errors/appError';
 import { OTP_PURPOSE, OtpService } from '../../common/otp/otp.service';
-import { TAuthUser, TJwtUser } from '../../interface/auth.interface';
+import { TAuthUser } from '../../interface/auth.interface';
+import { createSession } from './session';
 import {
   sendForgotPasswordOtpEmail,
   sendInBackground,
@@ -51,33 +52,7 @@ export class authService {
       );
     }
 
-    const jwtUser: TJwtUser = {
-      id: user.id,
-      email: user.email,
-      name: user.name,
-      role: user.role,
-    };
-
-    const expiresIn = isRememberMe
-      ? '30d'
-      : (this.config.get<string>('JWT_EXPIRES_IN') ?? '7d');
-
-    const token = await this.jwtService.signAsync(
-      { user: jwtUser },
-      { expiresIn: expiresIn as JwtSignOptions['expiresIn'] },
-    );
-
-    return {
-      token,
-      user: {
-        id: user.id,
-        email: user.email,
-        name: user.name,
-        phone: user.phone,
-        role: user.role,
-        isEmailVerified: user.isEmailVerified,
-      },
-    };
+    return createSession(this.jwtService, this.config, user, isRememberMe);
   }
 
   async forgotPassword(payload: forgotPasswordDto) {
@@ -102,10 +77,7 @@ export class authService {
   }
 
   async verifyForgotPasswordOtp(payload: verifyOtpDto, rawToken: string) {
-    const email = await this.otpService.readToken(
-      rawToken,
-      OTP_PURPOSE.forgot,
-    );
+    const email = await this.otpService.readToken(rawToken, OTP_PURPOSE.forgot);
 
     await this.otpService.verify(email, payload.otp);
 
@@ -117,10 +89,7 @@ export class authService {
   }
 
   async resendOtp(rawToken: string) {
-    const email = await this.otpService.readToken(
-      rawToken,
-      OTP_PURPOSE.forgot,
-    );
+    const email = await this.otpService.readToken(rawToken, OTP_PURPOSE.forgot);
 
     const user = await this.prisma.user.findUnique({ where: { email } });
     if (!user || user.isDeleted) {

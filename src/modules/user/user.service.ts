@@ -1,4 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtService } from '@nestjs/jwt';
 import * as bcrypt from 'bcrypt';
 import { Prisma, Role, type User, LeagueRole } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
@@ -13,6 +15,7 @@ import { createUserDto } from './dto/create-user.dto';
 import { SearchUserDto } from './dto/search-user.dto';
 import { updateProfileDto } from './dto/update-profile.dto';
 import { verifyEmailDto } from './dto/verify-email.dto';
+import { createSession } from '../auth/session';
 
 const safeUserSelect = {
   id: true,
@@ -32,6 +35,8 @@ export class usersService {
   constructor(
     private prisma: PrismaService,
     private readonly otpService: OtpService,
+    private readonly jwtService: JwtService,
+    private readonly config: ConfigService,
   ) {}
 
   async register(createUserDto: createUserDto) {
@@ -91,11 +96,20 @@ export class usersService {
 
     await this.otpService.verify(email, payload.otp);
 
-    return this.prisma.user.update({
+    const verified = await this.prisma.user.update({
       where: { email },
       data: { isEmailVerified: true },
       select: safeUserSelect,
     });
+
+    // Verifying signs the new owner in, so creating an account does not end
+    // on the login screen. The user's fields stay at the top, as before.
+    const { token } = await createSession(
+      this.jwtService,
+      this.config,
+      verified,
+    );
+    return { ...verified, token };
   }
 
   /**

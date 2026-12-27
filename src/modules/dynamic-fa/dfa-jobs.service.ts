@@ -110,24 +110,14 @@ export class DfaJobsService {
     // Extensions run all year (final-year veterans until the new league year).
     await this.extensions.processReplies(clock, now);
 
-    // §16: a league created after free agency opened runs in-season mode.
-    if (
-      !market.startedLate &&
-      !market.lockedAt &&
-      !market.moratoriumAt &&
-      (clock.phase === 'open' || clock.phase === 'inSeason')
-    ) {
-      const league = await this.prisma.league.findUnique({
-        where: { id: leagueId },
-        select: { createdAt: true },
-      });
-      if (league && league.createdAt >= clock.openAt) {
-        await this.prisma.dfaMarket.update({
-          where: { id: market.id },
-          data: { startedLate: true },
-        });
-        market.startedLate = true;
-      }
+    // V8 item 1: in-season rules follow the league's own Start of Regular
+    // Season, read now. A market switched to in-season before that date
+    // (a league made while its calendar still had other dates, or a date
+    // the commissioner moved later) goes back to offseason free agency.
+    if ((market.inSeasonAt || market.startedLate) && now < clock.inSeasonAt) {
+      await this.backToOffseason(clock, now, market.id);
+      market.inSeasonAt = null;
+      market.startedLate = false;
     }
 
     if (clock.phase === 'beforeOwnWindow') {
@@ -209,10 +199,8 @@ export class DfaJobsService {
       await this.decisions.openingAlerts(clock, now);
     }
 
-    const inSeasonMode =
-      clock.phase === 'inSeason' ||
-      (market.startedLate && clock.phase === 'open');
-    if (clock.phase === 'open' && !market.startedLate) {
+    const inSeasonMode = clock.phase === 'inSeason';
+    if (clock.phase === 'open') {
       const fresh = await this.ctx.market(leagueId, clock.seasonStartYear);
       if (!fresh.openedAt) await this.openFreeAgency(clock, now);
       await this.rolling(clock, now);
@@ -544,6 +532,24 @@ export class DfaJobsService {
       clock.leagueId,
       'In-season free agency',
       'The regular season has started: every unsigned free agent now asks for his minimum on a 1–2 year deal, and every offer starts a 24-hour decision clock. No sign-and-trades.',
+    );
+  }
+
+  /**
+   * V8 item 1: undo an in-season switch that came before the league's own
+   * Start of Regular Season. Free agents leave the minimum track and get
+   * their real asking ranges and years again; in-season decision clocks end.
+   */
+  async backToOffseason(clock: LeagueClock, now: Date, marketId: number) {
+    // Asks first, then the market: if pricing stops part way, the next tick
+    // still sees the in-season flags and finishes the job.
+    const repriced = await this.market.leaveMinimumTrack(marketId, clock, now);
+    await this.prisma.dfaMarket.update({
+      where: { id: marketId },
+      data: { inSeasonAt: null, inSeasonTempAt: null, startedLate: false },
+    });
+    this.logger.log(
+      `League ${clock.leagueId}: back to offseason free agency (${repriced} asks restored)`,
     );
   }
 

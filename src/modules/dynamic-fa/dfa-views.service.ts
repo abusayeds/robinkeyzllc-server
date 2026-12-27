@@ -8,9 +8,27 @@ import {
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TIER_LABEL } from '../cap/cap.tiers';
-import { DfaContextService } from './dfa-context.service';
+import { DfaContextService, type LeagueClock } from './dfa-context.service';
 import { DfaOffersService, FUNDING_LABEL } from './dfa-offers.service';
 import { DfaTradesService } from './dfa-trades.service';
+
+/**
+ * V8 item 1: the free agency mode and why, for the page header:
+ * "Offseason free agency" before the league's Start of Regular Season,
+ * "In-season rules since Jan 8" from it. Null once free agency has closed.
+ */
+export function modeLabel(clock: LeagueClock): string | null {
+  if (clock.phase === 'closed') return null;
+  if (clock.phase === 'inSeason') {
+    const since = clock.inSeasonAt.toLocaleDateString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      timeZone: 'America/New_York',
+    });
+    return `In-season rules since ${since}`;
+  }
+  return 'Offseason free agency';
+}
 
 /**
  * §15 visibility. While a player is on the market every owner sees his asking
@@ -42,7 +60,6 @@ export class DfaViewsService {
       select: {
         temperature: true,
         temperaturePct: true,
-        startedLate: true,
         pausedAt: true,
         openedAt: true,
         inSeasonAt: true,
@@ -60,7 +77,8 @@ export class DfaViewsService {
       // The temperature is announced in the news when the moratorium opens.
       temperature: market?.temperature ?? null,
       temperaturePct: market?.temperature ? market.temperaturePct : null,
-      startedLate: market?.startedLate ?? false,
+      // V8 item 1: the current mode and why, from the league's calendar.
+      modeLabel: modeLabel(clock),
       dates: {
         ownWindowAt: clock.ownWindowAt,
         moratoriumAt: clock.moratoriumAt,

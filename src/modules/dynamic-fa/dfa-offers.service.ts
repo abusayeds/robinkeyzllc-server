@@ -206,17 +206,12 @@ export class DfaOffersService {
     return !!league && league.createdAt >= clock.dates.leagueYearStart.start;
   }
 
-  /** The mode offer limits follow (a late-started league is in-season). */
+  /**
+   * The mode offer limits follow. V8 item 1: it comes from the league's own
+   * calendar only (in-season from Start of Regular Season).
+   */
   async modeFor(clock: LeagueClock): Promise<MarketMode | null> {
-    if (!clock.mode) return null;
-    if (clock.mode === 'open' || clock.mode === 'moratorium') {
-      const market = await this.ctx.market(
-        clock.leagueId,
-        clock.seasonStartYear,
-      );
-      if (market.startedLate) return 'inSeason';
-    }
-    return clock.mode;
+    return Promise.resolve(clock.mode);
   }
 
   async situation(

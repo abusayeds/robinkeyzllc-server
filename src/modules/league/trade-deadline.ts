@@ -1,10 +1,12 @@
 import { CalendarKey, CalendarPhase } from '@prisma/client';
 import type { PrismaService } from '../../prisma/prisma.service';
+import { deadlineEnd } from './rule-dates';
 
 export type TradeDeadline = {
   title: string;
   startDate: Date;
   endDate: Date | null;
+  time?: string | null;
 };
 
 /**
@@ -23,7 +25,13 @@ export async function findTradeDeadline(
 ): Promise<TradeDeadline | null> {
   const events = await prisma.leagueCalendarEvent.findMany({
     where: { leagueId, season, phase: CalendarPhase.trades },
-    select: { key: true, title: true, startDate: true, endDate: true },
+    select: {
+      key: true,
+      title: true,
+      startDate: true,
+      endDate: true,
+      time: true,
+    },
     orderBy: { startDate: 'asc' },
   });
   if (events.length === 0) return null;
@@ -36,7 +44,18 @@ export async function findTradeDeadline(
   );
 }
 
-/** When a deadline has passed: the end of its span, or its day. */
+/**
+ * When a deadline has passed. V8 item 1: the same moment trades stop, in
+ * Eastern Time: its time when it has one, otherwise the end of its day (the
+ * last day of a span).
+ */
 export function deadlinePassed(deadline: TradeDeadline, now = new Date()) {
-  return (deadline.endDate ?? deadline.startDate) < now;
+  return (
+    now >=
+    deadlineEnd({
+      start: deadline.startDate,
+      end: deadline.endDate,
+      time: deadline.time ?? null,
+    })
+  );
 }

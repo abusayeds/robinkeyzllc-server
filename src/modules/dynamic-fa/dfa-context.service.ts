@@ -21,7 +21,13 @@ import {
 import { HardCapService } from '../cap/hard-cap.service';
 import { tierFor, toolsFor, Tier, TIER } from '../cap/cap.tiers';
 import { TaxHistoryService } from '../cap/tax-history.service';
-import { RuleDates, ruleDatesFor } from '../league/rule-dates';
+import {
+  deadlineEnd,
+  eventStart,
+  moratoriumStart,
+  RuleDates,
+  ruleDatesFor,
+} from '../league/rule-dates';
 import type { MarketMode } from './engine/negotiation';
 
 /** Offers that still hold cap space, an exception or a roster spot. */
@@ -73,54 +79,7 @@ export type LeagueClock = {
 // in New York, and daily jobs run at 3:00 AM ET.
 // ---------------------------------------------------------------------------
 
-const ET = 'America/New_York';
-
-/** Minutes ET is behind UTC at this instant (240 in summer, 300 in winter). */
-export function etOffsetMinutes(at: Date): number {
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: ET,
-    hour12: false,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).formatToParts(at);
-  const get = (t: string) => Number(parts.find((p) => p.type === t)?.value);
-  const asUtc = Date.UTC(
-    get('year'),
-    get('month') - 1,
-    get('day'),
-    get('hour') % 24,
-    get('minute'),
-  );
-  return Math.round((at.getTime() - asUtc) / 60_000);
-}
-
-/** Midnight ET at the start of a calendar day (the day of `date` in UTC). */
-export function etMidnight(date: Date, hour = 0): Date {
-  const guess = new Date(
-    Date.UTC(
-      date.getUTCFullYear(),
-      date.getUTCMonth(),
-      date.getUTCDate(),
-      hour,
-    ),
-  );
-  return new Date(guess.getTime() + etOffsetMinutes(guess) * 60_000);
-}
-
-/** The calendar day it is in New York, as UTC midnight of that day. */
-export function etDay(at: Date): Date {
-  const shifted = new Date(at.getTime() - etOffsetMinutes(at) * 60_000);
-  return new Date(
-    Date.UTC(
-      shifted.getUTCFullYear(),
-      shifted.getUTCMonth(),
-      shifted.getUTCDate(),
-    ),
-  );
-}
+export { etOffsetMinutes, etMidnight, etDay } from '../../utils/et';
 
 export const HOUR = 3_600_000;
 export const DAY = 24 * HOUR;
@@ -209,17 +168,20 @@ export class DfaContextService {
     const moratoriumHours = settings?.moratoriumHours ?? 72;
     const faCloses = settings?.faCloses ?? DfaFaCloses.playoffsStart;
 
-    const ownWindowAt = etMidnight(dates.ownFreeAgentNegotiations.start);
-    const openAt = etMidnight(dates.freeAgencyStart.start);
-    const moratoriumAt = new Date(openAt.getTime() - moratoriumHours * HOUR);
-    const inSeasonAt = etMidnight(dates.regularSeasonStart.start);
-    const closesAt = etMidnight(
+    // V8 item 1: every date is read from this league's own calendar, now,
+    // in Eastern Time, at the event's time when it has one.
+    const ownWindowAt = eventStart(dates.ownFreeAgentNegotiations);
+    const openAt = eventStart(dates.freeAgencyStart);
+    const moratoriumAt = moratoriumStart(dates, moratoriumHours);
+    // Before Start of Regular Season it's offseason free agency; from that
+    // moment on, in-season rules.
+    const inSeasonAt = eventStart(dates.regularSeasonStart);
+    const closesAt =
       faCloses === DfaFaCloses.tradeDeadline
-        ? // Trades end at the end of the deadline day.
-          new Date(dates.tradeDeadline.start.getTime() + DAY)
-        : dates.playoffsStart.start,
-    );
-    const nextLeagueYearAt = etMidnight(nextDates.leagueYearStart.start);
+        ? // Trades end when the deadline ends.
+          deadlineEnd(dates.tradeDeadline)
+        : eventStart(dates.playoffsStart);
+    const nextLeagueYearAt = eventStart(nextDates.leagueYearStart);
 
     let phase: Phase;
     if (now < ownWindowAt) phase = 'beforeOwnWindow';
@@ -252,15 +214,11 @@ export class DfaContextService {
       openAt,
       inSeasonAt,
       closesAt,
-      complianceAt: etMidnight(dates.complianceDeadline.start),
-      optionDeadlineAt: etMidnight(
-        new Date(dates.teamOptionDeadline.start.getTime() + DAY),
-      ),
-      qoDeadlineAt: etMidnight(
-        new Date(dates.qualifyingOfferDeadline.start.getTime() + DAY),
-      ),
-      seasonEndAt: etMidnight(new Date(dates.finalsEnd.start.getTime() + DAY)),
-      newSigningTradeDate: etMidnight(dates.newSigningTradeDate.start),
+      complianceAt: eventStart(dates.complianceDeadline),
+      optionDeadlineAt: deadlineEnd(dates.teamOptionDeadline),
+      qoDeadlineAt: deadlineEnd(dates.qualifyingOfferDeadline),
+      seasonEndAt: deadlineEnd(dates.finalsEnd),
+      newSigningTradeDate: eventStart(dates.newSigningTradeDate),
       nextLeagueYearAt,
       moratoriumHours,
       faCloses,

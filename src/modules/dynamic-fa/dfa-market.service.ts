@@ -464,9 +464,9 @@ export class DfaMarketService {
     );
     const restricted = this.isRestricted(f);
     // V6: once the regular season has started, every new free agent (a
-    // waived player, a late entrant) is on the minimum track.
-    const inSeason =
-      clock.mode === 'inSeason' || !!market.inSeasonAt || market.startedLate;
+    // waived player, a late entrant) is on the minimum track. V8 item 1: the
+    // league's own Start of Regular Season decides, read now.
+    const inSeason = now >= clock.inSeasonAt && now < clock.nextLeagueYearAt;
 
     const profile = await this.prisma.dfaProfile.upsert({
       where: {
@@ -551,6 +551,95 @@ export class DfaMarketService {
         bumpPct: 0,
       },
     });
+  }
+
+  /**
+   * V8 item 1: the way back from the minimum track, for a market that went
+   * in-season before the league's own Start of Regular Season. Each free
+   * agent is priced again as he would have been in offseason free agency:
+   * his hidden values (drawn once from his seed) are the same, so his range
+   * position, floor and years wanted come back as they were. Returns how
+   * many profiles changed.
+   */
+  async leaveMinimumTrack(marketId: number, clock: LeagueClock, now: Date) {
+    const market = await this.prisma.dfaMarket.findUniqueOrThrow({
+      where: { id: marketId },
+    });
+    const profiles = await this.prisma.dfaProfile.findMany({
+      where: {
+        marketId,
+        status: DfaProfileStatus.onMarket,
+        minimumTrack: true,
+      },
+    });
+    if (!profiles.length) return 0;
+    const facts = await this.facts(profiles.map((p) => p.leaguePlayerId));
+    const { tuning } = await this.agentSettings();
+    const applyTemperature = !!market.moratoriumAt;
+    let changed = 0;
+    for (const p of profiles) {
+      const f = facts.get(p.leaguePlayerId);
+      if (!f) continue;
+      const priced = await this.price({
+        leagueId: market.leagueId,
+        seasonStartYear: market.seasonStartYear,
+        f,
+        now,
+        temperaturePct: applyTemperature ? market.temperaturePct : 0,
+        temperature: applyTemperature ? market.temperature : null,
+      });
+      const hidden = rollHiddenValues(p.seed, tuning.hidden);
+      const range = askingRange(
+        priced.ask.ask,
+        hidden.rangePosition,
+        tuning.rangeWidthPct,
+      );
+      const floor = Math.max(
+        priced.minimum,
+        Math.round((priced.ask.ask * hidden.floorPct) / 100),
+      );
+      await this.prisma.dfaProfile.update({
+        where: { id: p.id },
+        data: {
+          rank: priced.rank,
+          rankSourceRef: priced.rankSourceRef,
+          isTop15: priced.isTop15,
+          honorsEligible: priced.honorsEligible,
+          age: priced.age,
+          minimumTrack: priced.ask.minimumTrack,
+          minSalary: priced.minimum,
+          maxSalary: priced.max,
+          marketValue: priced.ask.market.amount,
+          marketBasis: priced.ask.market as unknown as Prisma.InputJsonValue,
+          agePct: 0,
+          temperaturePct: priced.ask.temperaturePct,
+          baseAsk: priced.ask.ask,
+          ask: priced.ask.ask,
+          floor,
+          rangeLow: range.low,
+          rangeHigh: range.high,
+          yearsWanted: yearsWanted({
+            age: priced.age,
+            ownTeamWithBird: p.homeHasBird,
+            oldPlayerDraw: hidden.oldPlayerDraw,
+          }),
+          wantsOption: wantsPlayerOption(priced.isTop15, priced.age),
+          bumpPct: 0,
+          dropsApplied: 0,
+          // In-season 24-hour decision clocks end; patience counts from
+          // when free agency opens.
+          clockEndsAt: null,
+          nearingAlertAt: null,
+          decisionAt: null,
+          patienceEndsAt: new Date(
+            Math.max(clock.openAt.getTime(), now.getTime()) +
+              hidden.patienceDays * 86_400_000,
+          ),
+        },
+      });
+      changed += 1;
+    }
+    return changed;
   }
 
   /**
@@ -738,7 +827,7 @@ export class DfaMarketService {
     const market = await this.prisma.dfaMarket.findUniqueOrThrow({
       where: { id: marketId },
     });
-    const inSeason = !!market.inSeasonAt || market.startedLate;
+    const inSeason = !!market.inSeasonAt;
     const facts = await this.facts(stale.map((p) => p.leaguePlayerId));
     const settings = await this.agentSettings();
     let changed = 0;

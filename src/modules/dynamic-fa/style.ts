@@ -7,8 +7,11 @@ import {
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
-import { ruleDatesFor } from '../league/rule-dates';
-import { etMidnight } from './dfa-context.service';
+import {
+  eventStart,
+  moratoriumStart,
+  ruleDatesFor,
+} from '../league/rule-dates';
 
 export async function freeAgencyStyleOf(
   prisma: PrismaService,
@@ -51,8 +54,6 @@ export async function assertNoDynamicExtensions(
   }
 }
 
-const HOUR_MS = 3_600_000;
-
 /**
  * Client answer 6: a league can switch auction ↔ Dynamic any time before the
  * moratorium; it is locked from the moratorium until the new league year
@@ -76,11 +77,12 @@ export async function styleSwitchState(
     ruleDatesFor(prisma, leagueId, seasonStartYear),
     ruleDatesFor(prisma, leagueId, seasonStartYear + 1),
   ]);
-  const openAt = etMidnight(dates.freeAgencyStart.start);
-  const lockFrom = new Date(
-    openAt.getTime() - (league?.settings?.moratoriumHours ?? 72) * HOUR_MS,
+  // V8 item 1: the moratorium and new league year come from the calendar.
+  const lockFrom = moratoriumStart(
+    dates,
+    league?.settings?.moratoriumHours ?? 72,
   );
-  const lockUntil = etMidnight(next.leagueYearStart.start);
+  const lockUntil = eventStart(next.leagueYearStart);
   const locked = now >= lockFrom && now < lockUntil;
 
   // What has to be finished first, in plain words.

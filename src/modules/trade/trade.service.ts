@@ -44,9 +44,11 @@ import { maxIncomingSalary } from '../cap/cap.tiers';
 import { findTradeDeadline } from '../league/trade-deadline';
 import {
   dayAfter,
+  deadlineEnd,
   onOrBefore,
   ruleDatesFor,
   shortDate,
+  timeLabel,
 } from '../league/rule-dates';
 import { ContractActionsService } from '../contract-actions/contract-actions.service';
 import { TradeHooks, type TradeAssetLike } from './trade.hooks';
@@ -2560,12 +2562,14 @@ export class TradeService {
     // Finals, and during the free agency moratorium.
     const dates = await ruleDatesFor(this.prisma, leagueId, seasonStartYear);
     const now = new Date();
+    // V8 item 1: a deadline with a time keeps trades open until that time ET.
     const afterDeadline =
-      !onOrBefore(dates.tradeDeadline.start, now) &&
-      now < dayAfter(dates.finalsEnd.start);
+      !onOrBefore(dates.tradeDeadline, now) &&
+      now < deadlineEnd(dates.finalsEnd);
     // Dynamic FA (spec §13): trading stays open through the moratorium.
+    const at = timeLabel(dates.tradeDeadline);
     const closedLabel = afterDeadline
-      ? `${deadline?.title ?? 'trade deadline'}, ${shortDate(dates.tradeDeadline.start)}; trading reopens ${shortDate(dayAfter(dates.finalsEnd.start))}`
+      ? `${deadline?.title ?? 'trade deadline'}, ${shortDate(dates.tradeDeadline.start)}${at ? ` ${at}` : ''}; trading reopens ${shortDate(dayAfter(dates.finalsEnd.start))}`
       : null;
 
     return {

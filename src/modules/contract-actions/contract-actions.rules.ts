@@ -1,6 +1,7 @@
 import { CalendarKey } from '@prisma/client';
 import {
   dayAfter,
+  deadlineEnd,
   onOrAfter,
   onOrBefore,
   shortDate,
@@ -193,7 +194,11 @@ export function tradeAction(
 
   const deadline = at(d, CalendarKey.tradeDeadline);
   const finals = at(d, CalendarKey.finalsEnd);
-  if (!onOrBefore(deadline, now) && now < dayAfter(finals)) {
+  // V8 item 1: a deadline with a time keeps trades open until that time ET.
+  if (
+    !onOrBefore(d[CalendarKey.tradeDeadline], now) &&
+    now < deadlineEnd(d[CalendarKey.finalsEnd])
+  ) {
     return disabled(
       'trade',
       'Trade',

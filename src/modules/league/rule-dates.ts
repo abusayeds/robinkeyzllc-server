@@ -67,7 +67,57 @@ export async function ruleDatesFor(
     });
   }
 
+  // V8 item 3: a season with no calendar yet reads the league's own latest
+  // calendar moved forward, which is what creating that calendar will give
+  // it, rather than the default dates. A league on its own dates (rollover in
+  // December, say) then sees next season's deadlines where they will be.
+  if (rows.length === 0) {
+    const earlier = await prisma.leagueCalendarEvent.findFirst({
+      where: { leagueId, season: { lt: season }, key: { not: null } },
+      orderBy: { season: 'desc' },
+      select: { season: true },
+    });
+    const fromYear = earlier ? Number(earlier.season.slice(0, 4)) : NaN;
+    if (earlier && Number.isFinite(fromYear)) {
+      const shift = startYear - fromYear;
+      const base = await ruleDatesFor(prisma, leagueId, fromYear);
+      const moved = {} as RuleDates;
+      for (const [key, rule] of Object.entries(base) as [
+        CalendarKey,
+        RuleDate,
+      ][]) {
+        moved[key] = {
+          start: yearsLater(rule.start, shift),
+          end: rule.end ? yearsLater(rule.end, shift) : null,
+          time: rule.time ?? null,
+        };
+      }
+      return moved;
+    }
+  }
+
   return { ...fromRows(defaults), ...found } as RuleDates;
+}
+
+const yearsLater = (date: Date, years: number) => {
+  const shifted = new Date(date);
+  shifted.setUTCFullYear(shifted.getUTCFullYear() + years);
+  return shifted;
+};
+
+/**
+ * V8 item 3: when this league moves into its next league year: the next
+ * season's Contract Years Roll Over date. The next season's own calendar
+ * decides; a league that has not made that calendar yet rolls over a year
+ * after this season's date (see `ruleDatesFor`), which is what copying the
+ * calendar forward will give it.
+ */
+export async function nextLeagueYearStart(
+  prisma: PrismaService,
+  leagueId: number,
+  startYear: number,
+): Promise<RuleDate> {
+  return (await ruleDatesFor(prisma, leagueId, startYear + 1)).contractRollover;
 }
 
 /** Midnight UTC at the start of the day after this one. */

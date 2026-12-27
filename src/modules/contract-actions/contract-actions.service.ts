@@ -37,6 +37,11 @@ import {
   type PlayerView,
   type TeamView,
 } from './contract-actions.rules';
+import {
+  leagueYearsOfService,
+  SERVICE_SELECT,
+  serviceYearsFor,
+} from '../league/service-years';
 
 export type DraftPickStructure =
   | 'firstRound'
@@ -140,7 +145,7 @@ export class ContractActionsService {
         playerId: true,
         status: true,
         slotType: true,
-        player: { select: { name: true, yearsOfService: true } },
+        player: { select: { name: true, ...SERVICE_SELECT } },
         contracts: {
           where: { isActive: true },
           orderBy: { startSeasonStartYear: 'asc' },
@@ -235,6 +240,7 @@ export class ContractActionsService {
       maxTwoWay,
     };
 
+    const service = await serviceYearsFor(this.prisma, leagueId);
     const views: PlayerView[] = [];
     for (const r of rows) {
       const own = r.contracts.filter((c) => c.teamId === teamId);
@@ -259,7 +265,7 @@ export class ContractActionsService {
         name: r.player.name,
         status: r.status,
         slotType: r.slotType,
-        yearsOfService: r.player.yearsOfService ?? 0,
+        yearsOfService: leagueYearsOfService(r.player, service),
         contract: current ? this.toContractView(current) : null,
         hasExtension:
           !!covering &&

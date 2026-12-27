@@ -33,6 +33,7 @@ import {
   priorityOrder,
   type ClaimCheck,
 } from './waivers.rules';
+import { leagueYearsOfService, serviceYearsFor } from '../league/service-years';
 
 const money = (value: number) => `$${value.toLocaleString('en-US')}`;
 
@@ -69,6 +70,8 @@ const WAIVER_SELECT = {
       position: true,
       headshot: true,
       yearsOfService: true,
+      yearsOfServiceOverride: true,
+      draftYear: true,
     },
   },
 } as const;
@@ -775,7 +778,10 @@ export class WaiversService {
       this.hardCap.forTeam(leagueId, teamId, context.seasonStartYear, capYear),
       this.cap.minimumSalary(
         context.salaryCap,
-        waiver.player.yearsOfService ?? 0,
+        leagueYearsOfService(
+          waiver.player,
+          await serviceYearsFor(this.prisma, leagueId),
+        ),
       ),
       route === SignedVia.disabledPlayerException
         ? this.dpe.pickForSigning(leagueId, teamId, {

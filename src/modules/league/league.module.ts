@@ -2,15 +2,18 @@ import { Module } from '@nestjs/common';
 import { NotificationModule } from '../notification/notification.module';
 import { NewsModule } from '../news/news.module';
 import { TaxHistoryModule } from '../tax-history/tax-history.module';
+import { DraftModule } from '../draft/draft.module';
 import { LeagueController } from './league.controller';
 import { LeagueService } from './league.service';
+import { RolloverService } from './rollover.service';
 
 @Module({
   // TaxHistoryModule: rollover records a Tax Day the deadline job missed.
   // NewsModule: V7 — the activity log posts commissioner actions to News.
-  imports: [NotificationModule, TaxHistoryModule, NewsModule],
+  // DraftModule: V8 item 3 — the rollover adds the new future pick year.
+  imports: [NotificationModule, TaxHistoryModule, NewsModule, DraftModule],
   controllers: [LeagueController],
-  providers: [LeagueService],
-  exports: [LeagueService],
+  providers: [LeagueService, RolloverService],
+  exports: [LeagueService, RolloverService],
 })
 export class LeagueModule {}

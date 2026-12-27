@@ -24,6 +24,11 @@ import {
   type ExtensionKind,
   type ExtensionYearInput,
 } from './extension.rules';
+import {
+  leagueYearsOfService,
+  SERVICE_SELECT,
+  serviceYearsFor,
+} from '../league/service-years';
 
 /**
  * Rules 10.7 and 10.8 — extending a player already under contract.
@@ -232,7 +237,7 @@ export class ExtensionService {
         supermaxEligible: true,
         rookieMax30Eligible: true,
         player: {
-          select: { name: true, yearsOfService: true, draftYear: true },
+          select: { name: true, ...SERVICE_SELECT },
         },
         contracts: {
           where: { isActive: true },
@@ -346,7 +351,10 @@ export class ExtensionService {
         cap,
         bird: birdRightsOf(row.birdYears),
         priorSalary,
-        yearsOfService: row.player.yearsOfService,
+        yearsOfService: leagueYearsOfService(
+          row.player,
+          await serviceYearsFor(this.prisma, leagueId),
+        ),
         supermaxEligible: row.supermaxEligible,
         rookieMax30Eligible: row.rookieMax30Eligible,
         endSeasonStartYear: contract.endSeasonStartYear,

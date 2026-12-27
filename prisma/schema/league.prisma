@@ -49,9 +49,28 @@ model League {
   matchups                 Matchup[]
   leagueContractReferences LeagueContractReference[]
   priorHonors              LeaguePriorHonor[]
+  rollovers                LeagueRollover[]
 
   @@index([createdById])
   @@index([visibility, isDeleted])
+}
+
+// V8 item 3: one row per league year a league has rolled into. The unique key
+// is what keeps a rollover from running twice. A step that must not repeat
+// (Bird years +1) records when it ran, so an interrupted rollover can finish.
+model LeagueRollover {
+  id                  Int       @id @default(autoincrement())
+  leagueId            Int
+  fromSeasonStartYear Int
+  toSeasonStartYear   Int
+  startedAt           DateTime  @default(now())
+  birdYearsAt         DateTime?
+  finishedAt          DateTime?
+  error               String?
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+
+  @@unique([leagueId, toSeasonStartYear])
 }
 
 model LeagueMember {

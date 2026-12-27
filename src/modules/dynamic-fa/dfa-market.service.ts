@@ -34,6 +34,11 @@ import { newSeed } from './engine/random';
 import { ageOn, maxSalary } from './engine/salary';
 import { dropOneDay } from '../rankings/rankings.rules';
 import { DfaContextService, LeagueClock } from './dfa-context.service';
+import {
+  leagueYearsOfService,
+  serviceYearsFor,
+  ServiceYears,
+} from '../league/service-years';
 
 export type PlayerFacts = {
   leaguePlayerId: number;
@@ -123,6 +128,7 @@ export class DfaMarketService {
       where: { id: { in: leaguePlayerIds } },
       select: {
         id: true,
+        leagueId: true,
         playerId: true,
         status: true,
         teamId: true,
@@ -134,6 +140,8 @@ export class DfaMarketService {
             name: true,
             birthdate: true,
             yearsOfService: true,
+            yearsOfServiceOverride: true,
+            draftYear: true,
             seasonAverages: {
               where: { age: { not: null } },
               orderBy: { season: 'desc' },
@@ -162,6 +170,11 @@ export class DfaMarketService {
         },
       },
     });
+    // V8 item 3: years of service as each player's league counts them.
+    const service = new Map<number, ServiceYears>();
+    for (const leagueId of new Set(rows.map((r) => r.leagueId))) {
+      service.set(leagueId, await serviceYearsFor(this.prisma, leagueId));
+    }
     return new Map(
       rows.map((r) => {
         const last = r.contracts[0] ?? null;
@@ -177,7 +190,10 @@ export class DfaMarketService {
             birdYears: r.birdYears,
             birthdate: r.player.birthdate,
             feedAge: r.player.seasonAverages[0]?.age ?? null,
-            yearsOfService: r.player.yearsOfService ?? 0,
+            yearsOfService: leagueYearsOfService(
+              r.player,
+              service.get(r.leagueId)!,
+            ),
             supermaxEligible: r.supermaxEligible,
             previousSalary: last?.years[0]?.salary ?? null,
             lastContract: last

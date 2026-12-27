@@ -632,8 +632,9 @@ export class DfaJobsService {
     if (now < clock.optionDeadlineAt) return;
     const market = await this.ctx.market(clock.leagueId, clock.seasonStartYear);
     if (market.optionsDoneAt) return;
-    // V7 item 13: the deadline decides options for the following season.
-    const optionYear = clock.seasonStartYear + 1;
+    // V8 item 3: options are decided after the rollover, so the deadline
+    // decides the new current season's options.
+    const optionYear = clock.seasonStartYear;
     const years = await this.prisma.contractYear.findMany({
       where: {
         seasonStartYear: optionYear,

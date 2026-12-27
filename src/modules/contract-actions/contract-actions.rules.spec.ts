@@ -238,27 +238,29 @@ describe('3.5 Team options', () => {
         ],
       }),
     });
-  it('rookie option: open until Oct 31 of the season before', () => {
-    const a = teamOptionAction(rookie(), dates, on('2026-10-31'));
+  // V8 item 3: an option is decided in its own league year, after the rollover.
+  it('rookie option: open until Oct 31 of its own season', () => {
+    const a = teamOptionAction(rookie(), dates, on('2027-10-31'));
     expect(a?.state).toBe('shown');
     expect(a?.detail?.seasonStartYear).toBe(2027);
-    expect(teamOptionAction(rookie(), dates, on('2026-11-01'))?.state).toBe(
+    expect(teamOptionAction(rookie(), dates, on('2027-11-01'))?.state).toBe(
       'disabled',
     );
   });
   it('moves to the next option once one is decided', () => {
     expect(
-      teamOptionAction(rookie('exercised'), dates, on('2026-10-01')),
+      teamOptionAction(rookie('exercised'), dates, on('2027-10-01')),
     ).toBeNull();
     expect(
-      teamOptionAction(rookie('exercised'), dates, on('2027-05-01'))?.detail
+      teamOptionAction(rookie('exercised'), dates, on('2028-05-01'))?.detail
         ?.seasonStartYear,
     ).toBe(2028);
   });
-  // V7 item 13: the 2027-28 option is decided in the 2026-27 league year,
-  // through that year's option deadline (May 10, 2026 on the default
-  // calendar), to the end of that day Eastern.
-  it('veteran option: decided in the league year before, until its deadline', () => {
+  // V8 item 3: the 2027-28 option is decided in the 2027-28 league year,
+  // from its Contract Years Roll Over (Apr 19, 2027 on the default calendar)
+  // through its option deadline (May 10, 2027), to the end of that day
+  // Eastern. Until the rollover it is pending.
+  it('veteran option: decided in its own league year, until its deadline', () => {
     const vet = player({
       contract: contract({
         endSeasonStartYear: 2027,
@@ -278,14 +280,15 @@ describe('3.5 Team options', () => {
         ],
       }),
     });
-    expect(teamOptionAction(vet, dates, on('2026-04-18'))).toBeNull();
-    expect(teamOptionAction(vet, dates, on('2026-04-19'))?.state).toBe('shown');
-    expect(teamOptionAction(vet, dates, on('2026-05-10'))?.state).toBe('shown');
+    expect(teamOptionAction(vet, dates, on('2026-05-10'))).toBeNull();
+    expect(teamOptionAction(vet, dates, on('2027-04-18'))).toBeNull();
+    expect(teamOptionAction(vet, dates, on('2027-04-19'))?.state).toBe('shown');
+    expect(teamOptionAction(vet, dates, on('2027-05-10'))?.state).toBe('shown');
     // 11 PM Eastern on the deadline day is still that day, league time.
     expect(
-      teamOptionAction(vet, dates, new Date('2026-05-11T03:00:00.000Z'))?.state,
+      teamOptionAction(vet, dates, new Date('2027-05-11T03:00:00.000Z'))?.state,
     ).toBe('shown');
-    expect(teamOptionAction(vet, dates, on('2026-05-11'))?.state).toBe(
+    expect(teamOptionAction(vet, dates, on('2027-05-11'))?.state).toBe(
       'disabled',
     );
   });

@@ -162,6 +162,9 @@ enum CalendarKey {
   playoffsStart
   // V6 5.1: the first day 10-day contracts can be signed (default Jan 5).
   tenDayContractsOpen
+  // V8 item 3: Contract Years Roll Over, the date the whole league moves to
+  // its next league year.
+  contractRollover
 }
 
 enum LeagueInviteStatus {

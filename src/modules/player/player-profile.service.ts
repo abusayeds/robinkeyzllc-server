@@ -4,6 +4,7 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { playerDeal } from '../../utils/deal';
 import { PlayerStatsService } from '../nba/player-stats.service';
+import { leagueYearsOfService, serviceYearsFor } from '../league/service-years';
 
 /**
  * Everything one player card shows, in one read.
@@ -94,6 +95,7 @@ export class PlayerProfileService {
         draftNumber: true,
         yearsOfService: true,
         yearsOfServiceEstimated: true,
+        yearsOfServiceOverride: true,
         isActive: true,
         nbaTeam: { select: { abbreviation: true, fullName: true } },
         injury: {
@@ -178,7 +180,10 @@ export class PlayerProfileService {
           published.get(playerId)?.age ??
           career.find((row) => row.age !== null)?.age ??
           null,
-        experience: player.yearsOfService,
+        experience: leagueYearsOfService(
+          player,
+          await serviceYearsFor(this.prisma, leagueId),
+        ),
         experienceIsEstimated: player.yearsOfServiceEstimated,
         draftInfo: draftInfo(player),
         headshot: player.headshot,

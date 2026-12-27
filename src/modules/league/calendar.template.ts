@@ -30,6 +30,8 @@ export const DEFAULT_CALENDAR_TEMPLATE: TCalendarTemplateEntry[] = [
     yearOffset: 0,
   },
   {
+    // V8 item 3: the rollover runs on this date.
+    key: CalendarKey.contractRollover,
     title: 'Contract Years Roll Over',
     phase: CalendarPhase.leagueYear,
     description: 'All active contracts advance to their next contract year.',

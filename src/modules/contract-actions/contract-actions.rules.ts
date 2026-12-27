@@ -321,11 +321,11 @@ export type OptionWindow = {
 /**
  * The window for a team option on season `optionYear`.
  *
- * V7 item 13: an option decision is always for the following season. The
- * option on `optionYear` is decided in the league year before it, whatever
- * date the commissioner sets the deadline to: from the start of that league
- * year until its Player & Team Option Deadline (rookie-scale 3rd and 4th
- * year options: its Rookie Scale Team Option Deadline).
+ * V8 item 3: options are decided after the rollover, so they're for the new
+ * current season. The option on `optionYear` is decided in that league year:
+ * from its Contract Years Roll Over until its Player & Team Option Deadline
+ * (rookie-scale 3rd and 4th year options: its Rookie Scale Team Option
+ * Deadline). Until then the cap sheet shows the option as pending.
  */
 export function optionWindow(
   c: ContractView,
@@ -334,22 +334,22 @@ export function optionWindow(
 ): OptionWindow | null {
   const year = c.years.find((y) => y.seasonStartYear === optionYear);
   if (!year || year.optionType !== 'team' || year.optionDecision) return null;
-  const before = dates(optionYear - 1);
+  const within = dates(optionYear);
   const rookie = isFirstRoundRookie(c);
   return rookie
     ? {
         seasonStartYear: optionYear,
         salary: year.salary,
         rookie,
-        opens: at(before, CalendarKey.leagueYearStart),
-        deadline: at(before, CalendarKey.rookieOptionDeadline),
+        opens: at(within, CalendarKey.contractRollover),
+        deadline: at(within, CalendarKey.rookieOptionDeadline),
       }
     : {
         seasonStartYear: optionYear,
         salary: year.salary,
         rookie,
-        opens: at(before, CalendarKey.leagueYearStart),
-        deadline: at(before, CalendarKey.teamOptionDeadline),
+        opens: at(within, CalendarKey.contractRollover),
+        deadline: at(within, CalendarKey.teamOptionDeadline),
       };
 }
 

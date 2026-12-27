@@ -7,6 +7,11 @@ import {
   QualifyingOfferStatus,
   RosterSlotType,
 } from '@prisma/client';
+import {
+  leagueYearsOfService,
+  SERVICE_SELECT,
+  serviceYearsFor,
+} from '../league/service-years';
 import { PrismaService } from '../../prisma/prisma.service';
 import { AppError } from '../../common/errors/appError';
 import { parseSeasonLabel } from '../../utils/season';
@@ -218,6 +223,9 @@ export class CapHoldService {
   ) {
     const endedIn = newSeasonStartYear - 1;
     const context = await this.contextFor(leagueId, newSeasonStartYear);
+    // V8 item 3: read after the rollover moved the league year, so each
+    // hold uses the years of service the player has in the new season.
+    const service = await serviceYearsFor(this.prisma, leagueId);
 
     const expired = await this.prisma.contract.findMany({
       where: {
@@ -253,7 +261,7 @@ export class CapHoldService {
             id: true,
             slotType: true,
             birdYears: true,
-            player: { select: { yearsOfService: true } },
+            player: { select: SERVICE_SELECT },
           },
         },
       },
@@ -268,7 +276,7 @@ export class CapHoldService {
         const source: CapHoldSource = {
           isTwoWay: contract.contractType === ContractType.twoWay,
           birdYears: lp.birdYears,
-          yearsOfService: lp.player.yearsOfService,
+          yearsOfService: leagueYearsOfService(lp.player, service),
           previousSalary: contract.years[0]?.salary ?? null,
           offContractType: contract.contractType,
           declinedOptionAmount: contract.declinedOptionAmount,
@@ -392,7 +400,7 @@ export class CapHoldService {
           select: {
             slotType: true,
             birdYears: true,
-            player: { select: { yearsOfService: true } },
+            player: { select: SERVICE_SELECT },
           },
         },
       },
@@ -401,6 +409,7 @@ export class CapHoldService {
 
     const context = await this.contextFor(leagueId, season);
     const current = await this.currentSeason(leagueId);
+    const service = await serviceYearsFor(db, leagueId);
     let updated = 0;
     for (const hold of holds) {
       // A hold from before V6 carries only an amount. A non-zero one was
@@ -425,7 +434,7 @@ export class CapHoldService {
           season,
           current,
         ),
-        yearsOfService: hold.leaguePlayer.player.yearsOfService,
+        yearsOfService: leagueYearsOfService(hold.leaguePlayer.player, service),
         previousSalary: hold.previousSalary,
         offContractType: hold.offContractType,
         // Only a declined option ever sets a ceiling, so it reads back as one.
@@ -488,7 +497,7 @@ export class CapHoldService {
             teamId: true,
             slotType: true,
             birdYears: true,
-            player: { select: { yearsOfService: true } },
+            player: { select: SERVICE_SELECT },
           },
         },
       },
@@ -528,6 +537,7 @@ export class CapHoldService {
       ]),
     );
 
+    const service = await serviceYearsFor(this.prisma, leagueId);
     const contexts = new Map<number, Promise<HoldContext>>();
     const contextAt = (season: number) => {
       if (!contexts.has(season)) {
@@ -553,7 +563,7 @@ export class CapHoldService {
       const source: CapHoldSource = {
         isTwoWay: false,
         birdYears: projectedBirdYears(lp.birdYears, season, currentSeason),
-        yearsOfService: lp.player.yearsOfService,
+        yearsOfService: leagueYearsOfService(lp.player, service),
         previousSalary:
           contract.years.find(
             (y) => y.seasonStartYear === contract.endSeasonStartYear,

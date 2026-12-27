@@ -25,6 +25,7 @@ import {
   deadlineEnd,
   eventStart,
   moratoriumStart,
+  nextLeagueYearStart,
   RuleDates,
   ruleDatesFor,
 } from '../league/rule-dates';
@@ -149,7 +150,7 @@ export class DfaContextService {
   /** Where this league's free agency stands right now (spec §2). */
   async clock(leagueId: number, now = new Date()): Promise<LeagueClock> {
     const seasonStartYear = await this.leagueYear(leagueId);
-    const [settings, dates, market, nextDates] = await Promise.all([
+    const [settings, dates, market, nextYear] = await Promise.all([
       this.prisma.leagueSettings.findUnique({
         where: { leagueId },
         select: {
@@ -163,7 +164,8 @@ export class DfaContextService {
         where: { leagueId_seasonStartYear: { leagueId, seasonStartYear } },
         select: { pausedAt: true },
       }),
-      ruleDatesFor(this.prisma, leagueId, seasonStartYear + 1),
+      // V8 item 3: the same date the rollover runs on.
+      nextLeagueYearStart(this.prisma, leagueId, seasonStartYear),
     ]);
     const moratoriumHours = settings?.moratoriumHours ?? 72;
     const faCloses = settings?.faCloses ?? DfaFaCloses.playoffsStart;
@@ -181,7 +183,7 @@ export class DfaContextService {
         ? // Trades end when the deadline ends.
           deadlineEnd(dates.tradeDeadline)
         : eventStart(dates.playoffsStart);
-    const nextLeagueYearAt = eventStart(nextDates.leagueYearStart);
+    const nextLeagueYearAt = eventStart(nextYear);
 
     let phase: Phase;
     if (now < ownWindowAt) phase = 'beforeOwnWindow';

@@ -11,6 +11,11 @@ import { parseSeasonLabel } from '../../utils/season';
 import { playerDeal } from '../../utils/deal';
 import { CapService } from '../cap/cap.service';
 import { CapHoldService } from '../cap/cap-hold.service';
+import {
+  leagueYearsOfService,
+  serviceYearsFor,
+  ServiceYears,
+} from '../league/service-years';
 
 const ROSTER_SELECT = {
   id: true,
@@ -26,6 +31,8 @@ const ROSTER_SELECT = {
       position: true,
       yearsOfService: true,
       yearsOfServiceEstimated: true,
+      yearsOfServiceOverride: true,
+      draftYear: true,
       headshot: true,
       nbaTeam: { select: { abbreviation: true } },
       // One row per player, replaced by each nightly sync, so it is current
@@ -119,6 +126,7 @@ export class RosterService {
 
     const seasonStartYear =
       parseSeasonLabel(league.season) ?? new Date().getUTCFullYear();
+    const service = await serviceYearsFor(this.prisma, leagueId);
 
     const [teams, rows] = await Promise.all([
       this.prisma.team.findMany({
@@ -152,7 +160,7 @@ export class RosterService {
       rules,
       teams: teams.map((team) => {
         const roster = (byTeam.get(team.id) ?? []).map((row) =>
-          this.toPlayer(row, seasonStartYear),
+          this.toPlayer(row, seasonStartYear, service),
         );
 
         // Players whose rights are held take no roster spot, so they are
@@ -211,7 +219,9 @@ export class RosterService {
       }),
       // Anyone the league holds who is not on a team. Empty until free agency
       // exists, but a roster screen that silently omitted them would be lying.
-      unassigned: unassigned.map((row) => this.toPlayer(row, seasonStartYear)),
+      unassigned: unassigned.map((row) =>
+        this.toPlayer(row, seasonStartYear, service),
+      ),
     };
   }
 
@@ -252,6 +262,7 @@ export class RosterService {
 
     const seasonStartYear =
       parseSeasonLabel(league.season) ?? new Date().getUTCFullYear();
+    const service = await serviceYearsFor(this.prisma, leagueId);
 
     // Article 2 — the cap is the Super Admin figure for this league year, or
     // the league's own when it uses custom numbers. LeagueSettings.salaryCap
@@ -302,7 +313,9 @@ export class RosterService {
       this.capHolds.laterHolds(leagueId, teamId, seasonStartYear),
     ]);
 
-    const players = rows.map((row) => this.toPlayer(row, seasonStartYear));
+    const players = rows.map((row) =>
+      this.toPlayer(row, seasonStartYear, service),
+    );
     const rostered = players.filter(
       (p) => p.status === LeaguePlayerStatus.rostered,
     );
@@ -505,7 +518,11 @@ export class RosterService {
     }
   }
 
-  private toPlayer(row: RosterRow, seasonStartYear: number) {
+  private toPlayer(
+    row: RosterRow,
+    seasonStartYear: number,
+    service: ServiceYears,
+  ) {
     // V7 item 15: his current deal with any extension added after it.
     const contract = playerDeal(row.contracts);
     const thisSeason =
@@ -518,7 +535,7 @@ export class RosterService {
       name: row.player.name,
       position: row.player.position,
       nbaTeam: row.player.nbaTeam?.abbreviation ?? null,
-      experience: row.player.yearsOfService,
+      experience: leagueYearsOfService(row.player, service),
       experienceIsEstimated: row.player.yearsOfServiceEstimated,
       headshot: row.player.headshot,
       injury: row.player.injury,

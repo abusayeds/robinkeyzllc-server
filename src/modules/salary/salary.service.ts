@@ -33,6 +33,12 @@ import {
   TaxHistoryService,
   type TeamTaxHistory,
 } from '../cap/tax-history.service';
+import {
+  leagueYearsOfService,
+  serviceYearsFor,
+  ServiceYears,
+} from '../league/service-years';
+import { storedYearsOfService } from '../league/service-years';
 
 // Tiers moved to the cap engine when the CBA arrived: Article 3 defines five
 // of them, with names the rule book uses, and they are read by trades and
@@ -224,6 +230,7 @@ const CONTRACT_SELECT = {
           yearsOfService: true,
           yearsOfServiceEstimated: true,
           yearsOfServiceOverride: true,
+          draftYear: true,
         },
       },
     },
@@ -420,6 +427,9 @@ export class SalaryService {
       }
     }
 
+    // V8 item 3: the figure typed is this league's; stored without the
+    // league's lead over the NBA season, so this league shows what was typed.
+    const service = await serviceYearsFor(this.prisma, leagueId);
     await this.prisma.$transaction(async (tx) => {
       if (input.birdYears !== undefined) {
         await tx.leaguePlayer.update({
@@ -449,7 +459,7 @@ export class SalaryService {
         await tx.player.update({
           where: { id: row.playerId },
           data: {
-            yearsOfService: input.yearsOfService,
+            yearsOfService: storedYearsOfService(input.yearsOfService, service),
             yearsOfServiceEstimated: false,
             yearsOfServiceOverride: true,
           },
@@ -478,6 +488,7 @@ export class SalaryService {
         yearsOfService: true,
         yearsOfServiceEstimated: true,
         yearsOfServiceOverride: true,
+        draftYear: true,
       },
     });
 
@@ -485,7 +496,7 @@ export class SalaryService {
       leaguePlayerId: row.id,
       playerName: row.player.name,
       birdYears: input.birdYears ?? null,
-      yearsOfService: saved.yearsOfService,
+      yearsOfService: leagueYearsOfService(saved, service),
       yearsOfServiceEstimated: saved.yearsOfServiceEstimated,
       yearsOfServiceOverride: saved.yearsOfServiceOverride,
       birdRightsTeamId: input.birdRightsTeamId ?? null,
@@ -568,6 +579,7 @@ export class SalaryService {
       biAnnualException: effective.biAnnualException,
     };
 
+    const service = await serviceYearsFor(this.prisma, leagueId);
     const [teams, contracts, deadMoney, capHolds] = await Promise.all([
       this.prisma.team.findMany({
         where: { leagueId },
@@ -633,7 +645,7 @@ export class SalaryService {
       },
       teams: teams.map((team) => {
         const teamContracts = (contractsByTeam.get(team.id) ?? []).map((row) =>
-          this.toContract(row, seasonStartYear),
+          this.toContract(row, seasonStartYear, service),
         );
         const teamDead = deadByTeam.get(team.id) ?? [];
         const teamHolds = holdsByTeam.get(team.id) ?? [];
@@ -1066,7 +1078,11 @@ export class SalaryService {
     };
   }
 
-  private toContract(row: ContractRow, seasonStartYear: number) {
+  private toContract(
+    row: ContractRow,
+    seasonStartYear: number,
+    service: ServiceYears,
+  ) {
     const thisSeason =
       row.years.find((year) => year.seasonStartYear === seasonStartYear) ??
       null;
@@ -1081,7 +1097,7 @@ export class SalaryService {
       signedVia: row.signedVia,
       slotType: row.leaguePlayer.slotType,
       birdYears: row.leaguePlayer.birdYears,
-      yearsOfService: row.leaguePlayer.player.yearsOfService,
+      yearsOfService: leagueYearsOfService(row.leaguePlayer.player, service),
       yearsOfServiceEstimated: row.leaguePlayer.player.yearsOfServiceEstimated,
       // V6: typed by a commissioner, rather than worked out from the draft year.
       yearsOfServiceOverride: row.leaguePlayer.player.yearsOfServiceOverride,

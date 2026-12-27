@@ -41,6 +41,11 @@ import {
   offerTotalValue,
   OfferTerms,
 } from './free-agency.rules';
+import {
+  leagueYearsOfService,
+  SERVICE_SELECT,
+  serviceYearsFor,
+} from '../league/service-years';
 
 const OFFER_SELECT = {
   id: true,
@@ -330,7 +335,7 @@ export class FreeAgencyService {
         id: true,
         status: true,
         teamId: true,
-        player: { select: { name: true, yearsOfService: true } },
+        player: { select: { name: true, ...SERVICE_SELECT } },
       },
     });
     if (!target) {
@@ -365,7 +370,10 @@ export class FreeAgencyService {
           leagueId,
           league.seasonStartYear,
           terms.years,
-          target.player.yearsOfService,
+          leagueYearsOfService(
+            target.player,
+            await serviceYearsFor(this.prisma, leagueId),
+          ),
         ),
       );
     }
@@ -1095,6 +1103,7 @@ export class FreeAgencyService {
    */
   async pool(leagueId: number, teamId?: number) {
     const league = await this.leagueState(leagueId);
+    const service = await serviceYearsFor(this.prisma, leagueId);
 
     const players = await this.prisma.leaguePlayer.findMany({
       where: {
@@ -1120,6 +1129,7 @@ export class FreeAgencyService {
             yearsOfService: true,
             yearsOfServiceEstimated: true,
             yearsOfServiceOverride: true,
+            draftYear: true,
             nbaTeam: { select: { abbreviation: true } },
           },
         },
@@ -1183,7 +1193,7 @@ export class FreeAgencyService {
           position: row.player.position,
           headshot: row.player.headshot,
           nbaTeam: row.player.nbaTeam?.abbreviation ?? null,
-          experience: row.player.yearsOfService,
+          experience: leagueYearsOfService(row.player, service),
           experienceIsEstimated: row.player.yearsOfServiceEstimated,
           experienceIsOverride: row.player.yearsOfServiceOverride,
           birdYears: row.birdYears,

@@ -15,10 +15,8 @@ import { PrismaService } from 'src/prisma/prisma.service';
 import { AppError } from '../../common/errors/appError';
 import { parseSeasonLabel } from '../../utils/season';
 import { CapService } from '../cap/cap.service';
-import { HardCapService } from '../cap/hard-cap.service';
 import { AverageSalaryService } from '../cap/average-salary.service';
 import { CapHoldService } from '../cap/cap-hold.service';
-import { TaxHistoryAdminService } from '../tax-history/tax-history-admin.service';
 import { NotificationService } from '../notification/notification.service';
 import {
   buildDefaultCalendar,
@@ -49,9 +47,7 @@ export class LeagueService {
     private prisma: PrismaService,
     private readonly notificationService: NotificationService,
     private readonly capService: CapService,
-    private readonly hardCap: HardCapService,
     private readonly averageSalary: AverageSalaryService,
-    private readonly taxHistory: TaxHistoryAdminService,
     private readonly capHolds: CapHoldService,
     private readonly news: NewsPublisher,
   ) {}
@@ -844,6 +840,11 @@ export class LeagueService {
 
   // Builds the next season's calendar from this one, so a league does not
   // start each year from an empty table.
+  //
+  // V8 item 3: this only makes the calendar, so the commissioner can set next
+  // season's dates (its Contract Years Roll Over date included) ahead of
+  // time. The money side of a new league year happens on that date, in
+  // RolloverService.
   async rollOverCalendar(leagueId: number, fromSeason?: string) {
     const league = await this.prisma.league.findUniqueOrThrow({
       where: { id: leagueId },
@@ -863,6 +864,21 @@ export class LeagueService {
       );
     }
 
+    const created = await this.copyCalendarForward(leagueId, source);
+    return { season: target, created };
+  }
+
+  /**
+   * Copies one season's calendar a year forward. Does nothing when the next
+   * season already has a calendar, so the rollover can call it safely.
+   */
+  async copyCalendarForward(leagueId: number, source: string) {
+    const target = nextSeason(source);
+    const existing = await this.prisma.leagueCalendarEvent.count({
+      where: { leagueId, season: target },
+    });
+    if (existing) return 0;
+
     const events = await this.prisma.leagueCalendarEvent.findMany({
       where: { leagueId, season: source },
       orderBy: { startDate: 'asc' },
@@ -878,6 +894,8 @@ export class LeagueService {
         description: event.description,
         startDate: this.shiftYear(event.startDate),
         endDate: event.endDate ? this.shiftYear(event.endDate) : null,
+        // V8 item 1: an event's time of day carries forward with it.
+        time: 'time' in event ? ((event.time as string | null) ?? null) : null,
         isApproximate: event.isApproximate,
         displayLabel: event.displayLabel
           ? this.shiftLabelYear(event.displayLabel)
@@ -887,64 +905,7 @@ export class LeagueService {
     );
 
     await this.prisma.leagueCalendarEvent.createMany({ data: rows });
-
-    // Rule 4.6 — every team starts the new league year with no hard cap. A
-    // cap is keyed to its own year, so last year's rows already match nothing;
-    // this clears them away rather than leaving them to pile up.
-    const targetYear = parseSeasonLabel(target);
-    const hardCaps = targetYear
-      ? await this.hardCap.clearForRollover(leagueId, targetYear)
-      : { cleared: 0 };
-
-    // V5 — Tax Day for the season just ending, if the deadline job has not
-    // recorded it (a league with no trade deadline on its calendar, say).
-    // Teams already recorded keep their pill. With it in place the new
-    // league year's window drops the oldest pill and adds this one.
-    const sourceYear = parseSeasonLabel(source);
-    const taxDay = sourceYear
-      ? await this.taxHistory.recordTaxDay(leagueId, sourceYear)
-      : { recorded: 0, charged: 0 };
-    // V6 5.5 — and the frozen first-round picks that Tax Day decides.
-    const pickFreezes = sourceYear
-      ? await this.taxHistory.applyPickFreezes(leagueId, sourceYear)
-      : { frozen: 0, unfrozen: 0, movedToEnd: 0 };
-
-    // V5 — at the new league year: add up last season's salaries, divide by
-    // teams × 13.2, grow by 104.5%, and lock it for the new year.
-    const average = targetYear
-      ? await this.averageSalary.lockRollover(leagueId, targetYear)
-      : null;
-
-    // V6 (page 16, item 8) — Bird years have no maximum: every player on a
-    // roster through the season just ended earns one more with his team (before the cap holds below read it), for
-    // as long as he stays. Rights travel with him in a trade, so the team
-    // rostering him now is the one holding them.
-    const birdYearsAdded = await this.prisma.$executeRaw`
-      UPDATE "LeaguePlayer"
-      SET "birdYears" = "birdYears" + 1, "birdRightsTeamId" = "teamId"
-      WHERE "leagueId" = ${leagueId}
-        AND "status" = 'rostered'
-        AND "teamId" IS NOT NULL`;
-
-    // V6 — the new league year opens with a cap hold for every player whose
-    // contract just expired and whose rights his team still holds, worked out
-    // against the average just locked.
-    const holds = targetYear
-      ? await this.capHolds.createForNewLeagueYear(leagueId, targetYear)
-      : null;
-
-    return {
-      season: target,
-      created: rows.length,
-      birdYearsAdded,
-      capHoldsCreated: holds?.created ?? 0,
-      hardCapsCleared: hardCaps.cleared,
-      averagePlayerSalary: average?.estimatedAverage ?? null,
-      taxDayRecorded: taxDay.recorded,
-      repeaterCharges: taxDay.charged,
-      picksFrozen: pickFreezes.frozen,
-      picksUnfrozen: pickFreezes.unfrozen,
-    };
+    return rows.length;
   }
 
   // Kept in UTC so a deadline does not move a day depending on the server.

@@ -20,4 +20,6 @@ export type TNotifyInput = {
   detail: string;
   leagueId?: number | null;
   link?: string | null;
+  /** League news: pushed, but kept out of the notifications panel. */
+  newsOnly?: boolean;
 };

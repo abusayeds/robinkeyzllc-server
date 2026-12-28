@@ -3,6 +3,7 @@ import { Cron, CronExpression } from '@nestjs/schedule';
 import * as webpush from 'web-push';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
+import { withLeague } from './push.link';
 
 /** Older unsent notifications are marked done without a push. */
 const PUSH_WINDOW_MS = 30 * 60_000;
@@ -128,7 +129,13 @@ export class PushService {
 
   private async sendToUser(
     userId: number,
-    payload: { title: string; body: string; url: string | null; tag?: string },
+    payload: {
+      title: string;
+      body: string;
+      url: string | null;
+      tag?: string;
+      leagueId?: number | null;
+    },
   ) {
     if (!this.configure()) return 0;
     const subs = await this.prisma.pushSubscription.findMany({
@@ -199,20 +206,26 @@ export class PushService {
             detail: true,
             link: true,
             type: true,
+            leagueId: true,
           },
         });
         if (rows.length === 0) break;
+        const leagueNames = await this.leagueNames(rows);
         // Claimed first, so a slow push never sends the same row twice.
         await this.prisma.notification.updateMany({
           where: { id: { in: rows.map((r) => r.id) }, pushedAt: null },
           data: { pushedAt: new Date() },
         });
         for (const row of rows) {
+          // V8 item 8: the league is the title, and its link carries the
+          // league so tapping it switches the app there first.
+          const league = row.leagueId ? leagueNames.get(row.leagueId) : null;
           await this.sendToUser(row.userId, {
-            title: row.title,
+            title: league ?? row.title,
             body: row.detail,
-            url: row.link,
+            url: withLeague(row.link, league ? row.leagueId : null),
             tag: `n${row.id}`,
+            leagueId: row.leagueId,
           });
         }
         if (rows.length < BATCH) break;
@@ -222,5 +235,17 @@ export class PushService {
     } finally {
       this.running = false;
     }
+  }
+
+  private async leagueNames(rows: { leagueId: number | null }[]) {
+    const ids = [
+      ...new Set(rows.map((r) => r.leagueId).filter((id) => id !== null)),
+    ];
+    if (ids.length === 0) return new Map<number, string>();
+    const leagues = await this.prisma.league.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, name: true },
+    });
+    return new Map(leagues.map((l) => [l.id, l.name]));
   }
 }

@@ -22,6 +22,7 @@ export class NotificationService {
         detail: input.detail,
         leagueId: input.leagueId ?? null,
         link: input.link ?? null,
+        newsOnly: input.newsOnly ?? false,
       },
     });
   }
@@ -37,6 +38,7 @@ export class NotificationService {
         detail: input.detail,
         leagueId: input.leagueId ?? null,
         link: input.link ?? null,
+        newsOnly: input.newsOnly ?? false,
       })),
     });
   }

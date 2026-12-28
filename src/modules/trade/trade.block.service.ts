@@ -1,9 +1,15 @@
-import { HttpStatus, Injectable } from '@nestjs/common';
-import { LeaguePlayerStatus, LeagueRole, Prisma } from '@prisma/client';
+import { HttpStatus, Injectable, Logger } from '@nestjs/common';
+import {
+  LeaguePlayerStatus,
+  LeagueRole,
+  NotificationType,
+  Prisma,
+} from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { playerDeal } from '../../utils/deal';
 import { parseSeasonLabel } from '../../utils/season';
+import { NotificationService } from '../notification/notification.service';
 import { ListOnTradeBlockDto } from './dto/list-on-trade-block.dto';
 
 const ENTRY_SELECT = {
@@ -55,7 +61,12 @@ type EntryRow = Prisma.TradeBlockEntryGetPayload<{
  */
 @Injectable()
 export class TradeBlockService {
-  constructor(private readonly prisma: PrismaService) {}
+  private readonly logger = new Logger(TradeBlockService.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly notifications: NotificationService,
+  ) {}
 
   async list(leagueId: number, userId: number) {
     const seasonStartYear = await this.seasonOf(leagueId);
@@ -106,6 +117,11 @@ export class TradeBlockService {
 
     const note = payload.note?.trim() || null;
 
+    const listed = await this.prisma.tradeBlockEntry.findUnique({
+      where: { leaguePlayerId: player.id },
+      select: { id: true },
+    });
+
     // Upsert rather than create: listing a player who is already listed is
     // how the note gets changed, and it should not be an error.
     await this.prisma.tradeBlockEntry.upsert({
@@ -119,6 +135,11 @@ export class TradeBlockService {
       },
       update: { note, teamId: player.teamId, listedById: userId },
     });
+
+    // V8 item 8: a new listing (not a note edit) is pushed to the league.
+    if (!listed) {
+      await this.announce(leagueId, player.teamId, player.id, userId);
+    }
 
     return this.list(leagueId, userId);
   }
@@ -141,6 +162,54 @@ export class TradeBlockService {
     await this.prisma.tradeBlockEntry.delete({ where: { id: entry.id } });
 
     return this.list(leagueId, userId);
+  }
+
+  /**
+   * V8 item 8: every other owner in the league hears that a player went on
+   * the block, but not whoever listed him nor his own team. League news, so
+   * it pushes and stays out of the panel. A failure never undoes the listing.
+   */
+  private async announce(
+    leagueId: number,
+    teamId: number,
+    leaguePlayerId: number,
+    listedById: number,
+  ) {
+    try {
+      const [team, leaguePlayer, owners] = await Promise.all([
+        this.prisma.team.findUnique({
+          where: { id: teamId },
+          select: { name: true },
+        }),
+        this.prisma.leaguePlayer.findUnique({
+          where: { id: leaguePlayerId },
+          select: { player: { select: { name: true } } },
+        }),
+        this.prisma.teamMember.findMany({
+          where: { leagueId, teamId: { not: teamId } },
+          select: { userId: true },
+        }),
+      ]);
+      if (!team || !leaguePlayer) return;
+      const userIds = [...new Set(owners.map((o) => o.userId))].filter(
+        (id) => id !== listedById,
+      );
+      await this.notifications.notifyMany(
+        userIds.map((userId) => ({
+          userId,
+          type: NotificationType.tradeProposal,
+          title: 'Trade block',
+          detail: `${team.name} added ${leaguePlayer.player.name} to the trade block.`,
+          leagueId,
+          link: '/my-team/trade-center?tab=block',
+          newsOnly: true,
+        })),
+      );
+    } catch (error) {
+      this.logger.warn(
+        `Trade block push for league ${leagueId} failed: ${(error as Error).message}`,
+      );
+    }
   }
 
   private toEntry(entry: EntryRow, seasonStartYear: number) {

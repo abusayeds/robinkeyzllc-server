@@ -20,8 +20,18 @@ import { exceptionUsage } from '../cap/cap.exceptions';
 import {
   HardCapTrigger,
   NotificationType,
+  PickChoiceMode,
   PickProtectionOutcome,
 } from '@prisma/client';
+import {
+  asSeconds,
+  asSteps,
+  isAllowedLevel,
+  protectionLevels,
+  type ProtectionSteps,
+  type SecondRound,
+} from '../draft/pick-terms';
+import { pickDealViews, type PickDealView } from './trade.pick-deals';
 import {
   UNTRADEABLE_MESSAGE,
   draftYearLabel,
@@ -135,6 +145,12 @@ const TRADE_SELECT = {
       rolloverTopN: true,
       convertSecondRounds: true,
       conveysAfterPickId: true,
+      protectionSteps: true,
+      secondRounds: true,
+      swapWithPickId: true,
+      swapTopN: true,
+      choiceMode: true,
+      choicePickIds: true,
       takeInWith: true,
       takeInDpeId: true,
       leaguePlayer: {
@@ -179,7 +195,15 @@ type PickTerms = {
   rolloverTopN: number | null;
   convertSecondRounds: number | null;
   conveysAfterPickId: number | null;
+  /** V8 item 5 — changes each year, and the 2nds a conversion names. */
+  protectionSteps?: ProtectionSteps | null;
+  secondRounds?: SecondRound[] | null;
 };
+
+const json = (value: unknown) =>
+  value === null || value === undefined
+    ? Prisma.DbNull
+    : (value as Prisma.InputJsonValue);
 
 @Injectable()
 export class TradeService {
@@ -307,8 +331,9 @@ export class TradeService {
 
     await this.nameTradedExceptions(trades);
     const snt = await this.signAndTradeTerms(trades.map((t) => t.id));
+    const deals = await pickDealViews(this.prisma, leagueId, trades);
     return trades.map((trade) => ({
-      ...this.toTrade(trade),
+      ...this.toTrade(trade, deals),
       signAndTrade: snt.get(trade.id) ?? null,
     }));
   }
@@ -402,8 +427,9 @@ export class TradeService {
     }
 
     const snt = await this.signAndTradeTerms([trade.id]);
+    const deals = await pickDealViews(this.prisma, leagueId, [trade]);
     return {
-      ...this.toTrade(trade),
+      ...this.toTrade(trade, deals),
       evaluation,
       signAndTrade: snt.get(trade.id) ?? null,
     };
@@ -508,6 +534,12 @@ export class TradeService {
               rolloverTopN: asset.rolloverTopN,
               convertSecondRounds: asset.convertSecondRounds,
               conveysAfterPickId: asset.conveysAfterPickId,
+              protectionSteps: json(asset.protectionSteps),
+              secondRounds: json(asset.secondRounds),
+              swapWithPickId: asset.swapWithPickId ?? null,
+              swapTopN: asset.swapTopN ?? null,
+              choiceMode: asset.choiceMode ?? null,
+              choicePickIds: asset.choicePickIds ?? [],
               takeInWith: asset.takeInWith,
               takeInDpeId: asset.takeInDpeId,
             })),
@@ -990,6 +1022,12 @@ export class TradeService {
             rolloverTopN: true,
             convertSecondRounds: true,
             conveysAfterPickId: true,
+            protectionSteps: true,
+            secondRounds: true,
+            swapWithPickId: true,
+            swapTopN: true,
+            choiceMode: true,
+            choicePickIds: true,
             takeInWith: true,
             takeInDpeId: true,
             // Read for the League News post written at the end of this
@@ -1020,6 +1058,9 @@ export class TradeService {
                 rolloverTopN: true,
                 convertSecondRounds: true,
                 conveysAfterPickId: true,
+                protectionSteps: true,
+                secondRounds: true,
+                keptByTeamId: true,
                 originalTeam: { select: { abbr: true } },
               },
             },
@@ -1042,7 +1083,8 @@ export class TradeService {
       leagueId,
       trade.teams.map((team) => team.teamId),
       trade.assets
-        .filter((asset) => asset.draftPick)
+        // A swap moves no pick until its draft order is set.
+        .filter((asset) => asset.draftPick && !asset.swapWithPickId)
         .map((asset) => ({
           draftPickId: asset.draftPickId,
           toTeamId: asset.toTeamId,
@@ -1204,6 +1246,52 @@ export class TradeService {
           });
         }
 
+        // V8 item 5 — a swap right: the picks stay put until the draft
+        // order is set, and the right goes with either pick if traded.
+        if (
+          asset.kind === TradeAssetKind.draftPick &&
+          asset.draftPickId &&
+          asset.swapWithPickId &&
+          asset.draftPick
+        ) {
+          await tx.pickSwap.create({
+            data: {
+              leagueId,
+              tradeId: trade.id,
+              seasonStartYear: asset.draftPick.seasonStartYear,
+              round: asset.draftPick.round,
+              givingPickId: asset.draftPickId,
+              holderPickId: asset.swapWithPickId,
+              protectionTopN: asset.swapTopN,
+              note: asset.protectionNote,
+            },
+          });
+          continue;
+        }
+
+        // V8 item 5 — the better or worse of 2-3 of the sender's picks,
+        // decided once that draft's order is set.
+        if (asset.kind === TradeAssetKind.pickChoice && asset.choiceMode) {
+          const first = await tx.draftPick.findFirstOrThrow({
+            where: { id: asset.choicePickIds[0], leagueId },
+            select: { seasonStartYear: true, round: true },
+          });
+          await tx.pickChoice.create({
+            data: {
+              leagueId,
+              tradeId: trade.id,
+              seasonStartYear: first.seasonStartYear,
+              round: first.round,
+              mode: asset.choiceMode,
+              pickIds: asset.choicePickIds,
+              fromTeamId: asset.fromTeamId,
+              toTeamId: asset.toTeamId,
+              note: asset.protectionNote,
+            },
+          });
+          continue;
+        }
+
         if (asset.kind === TradeAssetKind.draftPick && asset.draftPickId) {
           // Only `currentTeamId` moves. `originalTeamId` never does: every
           // protection and the back-to-back rule are read against the team
@@ -1219,6 +1307,8 @@ export class TradeService {
             data: {
               currentTeamId: asset.toTeamId,
               ...terms,
+              protectionSteps: json(terms.protectionSteps),
+              secondRounds: json(terms.secondRounds),
               owedToTeamId:
                 terms.protectedTopN !== null ? asset.toTeamId : null,
               ...(asset.protectionNote ? { note: asset.protectionNote } : {}),
@@ -1410,8 +1500,21 @@ export class TradeService {
                 seasonStartYear: asset.draftPick.seasonStartYear,
                 round: asset.draftPick.round,
                 originalTeamAbbr: asset.draftPick.originalTeam.abbr,
+                // V8 item 5 — a swap moves a right, not the pick.
+                ...(asset.swapWithPickId
+                  ? {
+                      label: `${draftYearLabel(asset.draftPick.seasonStartYear)} ${roundLabel(asset.draftPick.round)} Swap`,
+                    }
+                  : {}),
               }
-            : null,
+            : asset.kind === TradeAssetKind.pickChoice
+              ? {
+                  seasonStartYear: 0,
+                  round: 0,
+                  originalTeamAbbr: null,
+                  label: `${asset.choiceMode === 'better' ? 'Better' : 'Worse'} of ${asset.choicePickIds.length} picks`,
+                }
+              : null,
         })),
         throughByPlayer: endSeasonByPlayer,
         processedAt,
@@ -1519,6 +1622,12 @@ export class TradeService {
             rolloverTopN: asset.rolloverTopN,
             convertSecondRounds: asset.convertSecondRounds,
             conveysAfterPickId: asset.conveysAfterPickId,
+            protectionSteps: json(asset.protectionSteps),
+            secondRounds: json(asset.secondRounds),
+            swapWithPickId: asset.swapWithPickId ?? null,
+            swapTopN: asset.swapTopN ?? null,
+            choiceMode: asset.choiceMode ?? null,
+            choicePickIds: asset.choicePickIds ?? [],
           })),
         },
       },
@@ -1803,6 +1912,13 @@ export class TradeService {
       rolloverTopN: number | null;
       convertSecondRounds: number | null;
       conveysAfterPickId: number | null;
+      /** V8 item 5 — changes each year, 2nds, swaps, better/worse. */
+      protectionSteps?: ProtectionSteps | null;
+      secondRounds?: SecondRound[] | null;
+      swapWithPickId?: number | null;
+      swapTopN?: number | null;
+      choiceMode?: PickChoiceMode | null;
+      choicePickIds?: number[];
       /** V6 5.2 — taken in with a salary exception instead of matching. */
       takeInWith: TradeTakeIn | null;
       takeInDpeId: number | null;
@@ -1940,6 +2056,7 @@ export class TradeService {
           currentSeasonStartYear: seasonStartYear,
           windowDrafts: pickContext.windowDrafts,
           allowDraftPickTrading: pickContext.allowDraftPickTrading,
+          lockedPickIds: pickContext.lockedPickIds,
         });
         // V6 6.2 — the Stepien rule is judged on the whole trade below, where
         // another team's first in the same deal can make it legal.
@@ -1948,6 +2065,20 @@ export class TradeService {
             HttpStatus.BAD_REQUEST,
             `${draftYearLabel(pick.seasonStartYear)} ${roundLabel(pick.round)}: ${UNTRADEABLE_MESSAGE[reason]}`,
           );
+        }
+
+        // V8 item 5 — a swap: the receiving team may swap its pick for this
+        // one once the draft order is set.
+        if (asset.swapWithPickId) {
+          resolved.push({
+            ...this.swapTerms(asset, pick, pickContext),
+            playerName: null,
+            tradeAcquiredAt: null,
+            slotType: null,
+            takeInWith: null,
+            takeInDpeId: null,
+          });
+          continue;
         }
 
         resolved.push({
@@ -1967,7 +2098,22 @@ export class TradeService {
             asset,
             pick,
             seasonStartYear + pickContext.windowDrafts - 1,
+            pickContext,
           ),
+          takeInWith: null,
+          takeInDpeId: null,
+        });
+        continue;
+      }
+
+      // V8 item 5 — the better or worse of 2-3 of the sender's picks.
+      if (asset.kind === TradeAssetKind.pickChoice) {
+        pickContext ??= await this.pickTradingState(leagueId, seasonStartYear);
+        resolved.push({
+          ...this.choiceTerms(asset, pickContext, seasonStartYear),
+          playerName: null,
+          tradeAcquiredAt: null,
+          slotType: null,
           takeInWith: null,
           takeInDpeId: null,
         });
@@ -2045,7 +2191,10 @@ export class TradeService {
     // the draft before, as it stands after this trade; then the Stepien rule
     // on every team in the trade.
     if (pickContext) {
-      const moves = resolved.filter((one) => one.draftPickId !== null);
+      // A swap moves no pick until its draft order is set.
+      const moves = resolved.filter(
+        (one) => one.draftPickId !== null && !one.swapWithPickId,
+      );
       const after = this.picksAfter(pickContext.picks, moves);
       for (const one of moves) {
         if (!one.conveysAfterPickId) continue;
@@ -2093,8 +2242,11 @@ export class TradeService {
       rolloverTopN: number | null;
       convertSecondRounds: number | null;
       conveysAfterPickId: number | null;
+      protectionSteps?: unknown;
+      secondRounds?: unknown;
     },
     lastTradeableYear: number,
+    ctx: Awaited<ReturnType<TradeService['pickTradingState']>>,
   ): PickTerms & { protectionNote: string | null } {
     const topN = asset.protectedTopN ?? null;
     const note = asset.protectionNote?.trim() || null;
@@ -2131,6 +2283,8 @@ export class TradeService {
         rolloverTopN: pick.rolloverTopN,
         convertSecondRounds: pick.convertSecondRounds,
         conveysAfterPickId: pick.conveysAfterPickId,
+        protectionSteps: asSteps(pick.protectionSteps),
+        secondRounds: asSeconds(pick.secondRounds),
         protectionNote: note,
       };
     }
@@ -2169,11 +2323,127 @@ export class TradeService {
       );
     }
 
+    // V8 item 5 — only the levels this league's size and settings allow.
+    const levels = ctx.levels;
+    const levelOk = (n: number) =>
+      pick.round === 1 ? isAllowedLevel(levels, n) : n >= 1 && n < levels.teams;
+    if (!levelOk(topN)) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        `Top-${topN} isn't one of this league's protection levels.`,
+      );
+    }
+
     const terms: PickTerms = {
       ...none,
       protectedTopN: topN,
       protectionOutcome: asset.protectionOutcome,
     };
+
+    // V8 item 5 — the 2nd round picks a conversion turns into: 1 to 4, each
+    // the sending team's own 2nd or another 2nd it owns, after `afterYear`.
+    const seconds = (afterYear: number): SecondRound[] => {
+      const rows = asset.secondRounds ?? [];
+      if (rows.length < 1 || rows.length > 4) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          'A pick that converts names 1 to 4 2nd round picks.',
+        );
+      }
+      const ids = new Set<number>();
+      return rows.map((row) => {
+        const second = ctx.picks.find((one) => one.id === row.pickId);
+        if (
+          !second ||
+          second.round !== 2 ||
+          second.currentTeamId !== asset.fromTeamId ||
+          second.usedAt
+        ) {
+          throw new AppError(
+            HttpStatus.BAD_REQUEST,
+            'Each 2nd round pick has to be one the sending team owns.',
+          );
+        }
+        if (ids.has(second.id)) {
+          throw new AppError(
+            HttpStatus.BAD_REQUEST,
+            'The same 2nd round pick is named twice.',
+          );
+        }
+        ids.add(second.id);
+        if (
+          second.seasonStartYear <= afterYear ||
+          second.seasonStartYear > lastTradeableYear
+        ) {
+          throw new AppError(
+            HttpStatus.BAD_REQUEST,
+            `A 2nd round pick it converts to has to be after ${draftYearLabel(afterYear)} and no later than ${draftYearLabel(lastTradeableYear)}.`,
+          );
+        }
+        const secondTopN = row.topN ?? null;
+        if (
+          secondTopN !== null &&
+          (secondTopN < 1 || secondTopN >= levels.teams)
+        ) {
+          throw new AppError(
+            HttpStatus.BAD_REQUEST,
+            `A 2nd's protection runs from top-1 to top-${levels.teams - 1} of the round.`,
+          );
+        }
+        return {
+          year: second.seasonStartYear,
+          pickId: second.id,
+          topN: secondTopN,
+        };
+      });
+    };
+
+    if (asset.protectionOutcome === PickProtectionOutcome.changesEachYear) {
+      const raw = asset.protectionSteps;
+      if (!raw || raw.steps.length === 0) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          'Name the protection for at least one later year.',
+        );
+      }
+      let previous = topN;
+      const steps = raw.steps.map((step, index) => {
+        const year = pick.seasonStartYear + index + 1;
+        if (step.year !== year) {
+          throw new AppError(
+            HttpStatus.BAD_REQUEST,
+            'The later years have to follow one another.',
+          );
+        }
+        if (year > lastTradeableYear) {
+          throw new AppError(
+            HttpStatus.BAD_REQUEST,
+            `A protection can't roll over past ${draftYearLabel(lastTradeableYear)}, the last draft the league allows trading.`,
+          );
+        }
+        if (!levelOk(step.topN) || step.topN > previous) {
+          throw new AppError(
+            HttpStatus.BAD_REQUEST,
+            'Each year must be the same or lighter than the year before.',
+          );
+        }
+        previous = step.topN;
+        return { year, topN: step.topN };
+      });
+      const last = steps[steps.length - 1].year;
+      if (raw.then === 'unprotected' && last + 1 > lastTradeableYear) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          `It can't convey unprotected after ${draftYearLabel(lastTradeableYear)}, the last draft the league allows trading.`,
+        );
+      }
+      terms.protectionSteps = { steps, then: raw.then };
+      if (raw.then === 'convert') {
+        terms.secondRounds = seconds(last);
+        terms.convertSecondRounds = terms.secondRounds.length;
+      }
+      return { ...terms, protectionNote: note };
+    }
 
     if (asset.protectionOutcome === PickProtectionOutcome.rollover) {
       const finalYear = asset.protectionFinalYear ?? null;
@@ -2202,10 +2472,161 @@ export class TradeService {
           ? asset.rolloverTopN
           : null;
     } else if (asset.protectionOutcome === PickProtectionOutcome.convert) {
-      terms.convertSecondRounds = asset.convertSecondRounds ?? 1;
+      // V8 item 5 — the 2nds are named; an older client sent a count.
+      if (asset.secondRounds?.length) {
+        terms.secondRounds = seconds(pick.seasonStartYear);
+        terms.convertSecondRounds = terms.secondRounds.length;
+      } else {
+        terms.convertSecondRounds = asset.convertSecondRounds ?? 1;
+      }
     }
 
     return { ...terms, protectionNote: note };
+  }
+
+  /**
+   * V8 item 5 — a pick swap. The team receiving it holds the right: once the
+   * draft order is set, Avora swaps automatically if that team's pick would
+   * improve. Both picks must be in the same draft and round, and swap
+   * protection uses the same levels as the Protection level dropdown.
+   */
+  private swapTerms(
+    asset: TradeAssetDto,
+    pick: { id: number; seasonStartYear: number; round: number },
+    ctx: Awaited<ReturnType<TradeService['pickTradingState']>>,
+  ) {
+    const other = ctx.picks.find((one) => one.id === asset.swapWithPickId);
+    if (!other || other.currentTeamId !== asset.toTeamId || other.usedAt) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'A swap is with a pick the team receiving it owns.',
+      );
+    }
+    if (
+      other.seasonStartYear !== pick.seasonStartYear ||
+      other.round !== pick.round
+    ) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'Both picks in a swap must be in the same draft and round.',
+      );
+    }
+    if (
+      ctx.swapPickIds.includes(pick.id) ||
+      ctx.swapPickIds.includes(other.id)
+    ) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'One of these picks is already part of a swap.',
+      );
+    }
+    const topN = asset.swapTopN ?? null;
+    if (
+      topN !== null &&
+      (pick.round === 1
+        ? !isAllowedLevel(ctx.levels, topN)
+        : topN < 1 || topN >= ctx.levels.teams)
+    ) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        `Top-${topN} isn't one of this league's protection levels.`,
+      );
+    }
+    return {
+      kind: TradeAssetKind.draftPick,
+      fromTeamId: asset.fromTeamId,
+      toTeamId: asset.toTeamId,
+      leaguePlayerId: null,
+      tradeExceptionId: null,
+      draftPickId: pick.id,
+      salary: 0,
+      protectedTopN: null,
+      protectionOutcome: null,
+      protectionFinalYear: null,
+      protectionNote: asset.protectionNote?.trim() || null,
+      rolloverTopN: null,
+      convertSecondRounds: null,
+      conveysAfterPickId: null,
+      swapWithPickId: other.id,
+      swapTopN: topN,
+    };
+  }
+
+  /**
+   * V8 item 5 — the better or worse of 2 or 3 picks. All in the same draft
+   * and round and owned by the sending team. Protection already on a pick
+   * applies first; the picks left over stay with the sending team.
+   */
+  private choiceTerms(
+    asset: TradeAssetDto,
+    ctx: Awaited<ReturnType<TradeService['pickTradingState']>>,
+    seasonStartYear: number,
+  ) {
+    const ids = [...new Set(asset.choicePickIds ?? [])];
+    if (ids.length < 2 || ids.length > 3) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'Better or worse of takes 2 or 3 picks.',
+      );
+    }
+    if (!asset.choiceMode) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'Say whether the other team gets the better or the worse pick.',
+      );
+    }
+    const rows = ids.map((id) => ctx.picks.find((one) => one.id === id));
+    for (const row of rows) {
+      if (!row || row.currentTeamId !== asset.fromTeamId) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          'Every pick in the group has to be owned by the sending team.',
+        );
+      }
+      const reason = untradeableReason(row, ctx.picks, {
+        currentSeasonStartYear: seasonStartYear,
+        windowDrafts: ctx.windowDrafts,
+        allowDraftPickTrading: ctx.allowDraftPickTrading,
+        lockedPickIds: ctx.lockedPickIds,
+      });
+      if (reason && reason !== 'backToBack') {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          `${draftYearLabel(row.seasonStartYear)} ${roundLabel(row.round)}: ${UNTRADEABLE_MESSAGE[reason]}`,
+        );
+      }
+    }
+    const first = rows[0]!;
+    if (
+      rows.some(
+        (row) =>
+          row!.seasonStartYear !== first.seasonStartYear ||
+          row!.round !== first.round,
+      )
+    ) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'All picks in the group must be in the same draft and round.',
+      );
+    }
+    return {
+      kind: TradeAssetKind.pickChoice,
+      fromTeamId: asset.fromTeamId,
+      toTeamId: asset.toTeamId,
+      leaguePlayerId: null,
+      tradeExceptionId: null,
+      draftPickId: null,
+      salary: 0,
+      protectedTopN: null,
+      protectionOutcome: null,
+      protectionFinalYear: null,
+      protectionNote: asset.protectionNote?.trim() || null,
+      rolloverTopN: null,
+      convertSecondRounds: null,
+      conveysAfterPickId: null,
+      choiceMode: asset.choiceMode,
+      choicePickIds: ids,
+    };
   }
 
   /**
@@ -2219,6 +2640,9 @@ export class TradeService {
     rolloverTopN: number | null;
     convertSecondRounds: number | null;
     conveysAfterPickId: number | null;
+    protectionSteps?: unknown;
+    secondRounds?: unknown;
+    fromTeamId?: number;
     draftPick: {
       originalTeamId: number;
       currentTeamId: number;
@@ -2228,8 +2652,11 @@ export class TradeService {
       rolloverTopN: number | null;
       convertSecondRounds: number | null;
       conveysAfterPickId: number | null;
+      protectionSteps?: unknown;
+      secondRounds?: unknown;
+      keptByTeamId?: number | null;
     } | null;
-  }): PickTerms {
+  }): PickTerms & { keptByTeamId: number | null } {
     const pick = asset.draftPick;
     const source =
       pick &&
@@ -2244,6 +2671,16 @@ export class TradeService {
       rolloverTopN: source.rolloverTopN,
       convertSecondRounds: source.convertSecondRounds,
       conveysAfterPickId: source.conveysAfterPickId,
+      protectionSteps: asSteps(source.protectionSteps),
+      secondRounds: asSeconds(source.secondRounds),
+      // V8 item 5 — the team that keeps it if the protection holds: the one
+      // that traded it away with that protection.
+      keptByTeamId:
+        source.protectedTopN === null
+          ? null
+          : source === pick
+            ? (pick.keptByTeamId ?? null)
+            : (asset.fromTeamId ?? null),
     };
   }
 
@@ -2654,7 +3091,7 @@ export class TradeService {
     }
   }
 
-  private toTrade(row: TradeRow) {
+  private toTrade(row: TradeRow, deals: Map<number, PickDealView>) {
     const checks = (row.checks as unknown as TradeCheck[]) ?? [];
 
     // The financial impact per team, which V5 asks the Pending Trades detail
@@ -2753,6 +3190,13 @@ export class TradeService {
               protectionNote: asset.protectionNote,
             }
           : null,
+        // V8 item 5 — a swap's other pick and protection, a better/worse
+        // deal's picks, and the trade review's chain and status.
+        swapWithPickId: asset.swapWithPickId,
+        swapTopN: asset.swapTopN,
+        choiceMode: asset.choiceMode,
+        choicePickIds: asset.choicePickIds,
+        deal: deals.get(asset.id) ?? null,
       })),
     };
   }
@@ -2765,12 +3209,15 @@ export class TradeService {
    * first-rounder in the draft either side of this one.
    */
   private async pickTradingState(leagueId: number, seasonStartYear: number) {
-    const [settings, picks] = await Promise.all([
+    const [settings, picks, teamCount, swaps, choices] = await Promise.all([
       this.prisma.leagueSettings.findUnique({
         where: { leagueId },
         select: {
           allowDraftPickTrading: true,
           pickTradingWindowDrafts: true,
+          lotteryTeams: true,
+          blockBottomLotteryProtections: true,
+          maxPickProtection: true,
         },
       }),
       this.prisma.draftPick.findMany({
@@ -2787,15 +3234,37 @@ export class TradeService {
           rolloverTopN: true,
           convertSecondRounds: true,
           conveysAfterPickId: true,
+          protectionSteps: true,
+          secondRounds: true,
+          keptByTeamId: true,
           frozenInSeason: true,
           usedAt: true,
         },
+      }),
+      this.prisma.team.count({ where: { leagueId } }),
+      this.prisma.pickSwap.findMany({
+        where: { leagueId, status: 'pending' },
+        select: { givingPickId: true, holderPickId: true },
+      }),
+      this.prisma.pickChoice.findMany({
+        where: { leagueId, status: 'pending' },
+        select: { pickIds: true },
       }),
     ]);
 
     return {
       seasonStartYear,
       picks,
+      // V8 item 5 — the protection levels, and the picks already in a swap
+      // or a better/worse deal.
+      levels: protectionLevels(teamCount, {
+        lotteryTeams: settings?.lotteryTeams ?? null,
+        blockBottomLotteryProtections:
+          settings?.blockBottomLotteryProtections ?? true,
+        maxPickProtection: settings?.maxPickProtection ?? null,
+      }),
+      swapPickIds: swaps.flatMap((one) => [one.givingPickId, one.holderPickId]),
+      lockedPickIds: choices.flatMap((one) => one.pickIds),
       allowDraftPickTrading: settings?.allowDraftPickTrading ?? true,
       windowDrafts: settings?.pickTradingWindowDrafts ?? DEFAULT_PICK_WINDOW,
     };

@@ -154,6 +154,19 @@ model DraftPick {
   // this protected pick conveys, moving back a year each time it does not.
   conveysAfterPickId Int?
 
+  // V8 item 5 — "protection changes each year": the later years' protection
+  // and what happens after the last one,
+  // { steps: [{ year, topN }], then: "convert" | "unprotected" | "gone" }.
+  protectionSteps Json?
+  // V8 item 5 — the 2nd round picks a conversion turns into, 1 to 4 of them:
+  // [{ year, pickId, topN }]. topN counts spots within the round; null is
+  // unprotected.
+  secondRounds    Json?
+  // V8 item 5 — the team that keeps the pick if the protection holds: the
+  // team that traded it away with the protection. Null on a pick written
+  // before V8, where the original team keeps it.
+  keptByTeamId    Int?
+
   // The team the protection owes the pick to, which is not always the current
   // owner: while a protection holds, the original team keeps the pick and the
   // obligation stays pointed at the other team.

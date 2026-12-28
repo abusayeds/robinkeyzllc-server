@@ -73,6 +73,30 @@ export class UpdateLeagueSettingsDto {
   @Max(10)
   pickTradingWindowDrafts?: number;
 
+  /**
+   * V8 item 5 — the lottery size the Lottery protected level equals. Null is
+   * by league size; 0 means the draft order is by standings, no lottery.
+   */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(0)
+  @Max(59)
+  lotteryTeams?: number | null;
+
+  /** V8 item 5 — "Block protections at the bottom of the lottery". */
+  @IsOptional()
+  @IsBoolean()
+  blockBottomLotteryProtections?: boolean;
+
+  /** V8 item 5 — the heaviest protection allowed. Null is half the league. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(59)
+  maxPickProtection?: number | null;
+
   @IsOptional()
   @IsBoolean()
   commissionerTradeApproval?: boolean;

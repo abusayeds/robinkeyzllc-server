@@ -14,12 +14,12 @@ import {
   UNTRADEABLE_MESSAGE,
   draftWindowYears,
   draftYearLabel,
-  protectionLabel,
   resolveProtection,
   roundLabel,
   untradeableReason,
 } from './draft.rules';
 import { conditionalBase } from './stepien.rules';
+import { cityOf, describeProtection, protectionLevels } from './pick-terms';
 import { SetPickProtectionDto } from './dto/set-pick-protection.dto';
 import type { TaxPill } from '../cap/tax-history.rules';
 import {
@@ -72,6 +72,9 @@ export class DraftPicksService {
       select: {
         allowDraftPickTrading: true,
         pickTradingWindowDrafts: true,
+        lotteryTeams: true,
+        blockBottomLotteryProtections: true,
+        maxPickProtection: true,
       },
     });
 
@@ -80,6 +83,54 @@ export class DraftPicksService {
     return {
       allowDraftPickTrading: settings?.allowDraftPickTrading ?? true,
       pickTradingWindowDrafts: settings?.pickTradingWindowDrafts ?? 7,
+      levels: {
+        lotteryTeams: settings?.lotteryTeams ?? null,
+        blockBottomLotteryProtections:
+          settings?.blockBottomLotteryProtections ?? true,
+        maxPickProtection: settings?.maxPickProtection ?? null,
+      },
+    };
+  }
+
+  /**
+   * V8 item 5 — swaps and better/worse deals still waiting on their draft:
+   * a pick in a better/worse deal can't be traded until it is decided, and a
+   * swap goes with either pick.
+   */
+  async pendingDeals(leagueId: number) {
+    const [swaps, choices] = await Promise.all([
+      this.prisma.pickSwap.findMany({
+        where: { leagueId, status: 'pending' },
+        select: {
+          id: true,
+          givingPickId: true,
+          holderPickId: true,
+          protectionTopN: true,
+        },
+      }),
+      this.prisma.pickChoice.findMany({
+        where: { leagueId, status: 'pending' },
+        select: { pickIds: true },
+      }),
+    ]);
+    return {
+      lockedPickIds: choices.flatMap((choice) => choice.pickIds),
+      swapOf: (pickId: number) => {
+        const swap = swaps.find(
+          (one) => one.givingPickId === pickId || one.holderPickId === pickId,
+        );
+        return swap
+          ? {
+              id: swap.id,
+              holdsRight: swap.holderPickId === pickId,
+              otherPickId:
+                swap.holderPickId === pickId
+                  ? swap.givingPickId
+                  : swap.holderPickId,
+              protectionTopN: swap.protectionTopN,
+            }
+          : null;
+      },
     };
   }
 
@@ -88,7 +139,7 @@ export class DraftPicksService {
    * commissioner's page reads it.
    */
   async inventory(leagueId: number) {
-    const [currentSeasonStartYear, settings, teams, picks, taxRows] =
+    const [currentSeasonStartYear, settings, teams, picks, taxRows, deals] =
       await Promise.all([
         this.currentSeasonStartYear(leagueId),
         this.settings(leagueId),
@@ -130,7 +181,9 @@ export class DraftPicksService {
           where: { leagueId },
           select: { teamId: true, seasonStartYear: true, status: true },
         }),
+        this.pendingDeals(leagueId),
       ]);
+    const levels = protectionLevels(teams.length, settings.levels);
     const pillOf = (teamId: number) => (season: number) =>
       (taxRows.find(
         (row) => row.teamId === teamId && row.seasonStartYear === season,
@@ -148,6 +201,7 @@ export class DraftPicksService {
       frozenInSeason: pick.frozenInSeason,
       usedAt: pick.usedAt,
       conveysAfterPickId: pick.conveysAfterPickId,
+      keptByTeamId: pick.keptByTeamId,
     }));
     const stepienShapes = ruleShapes.map((shape) => ({
       ...shape,
@@ -159,6 +213,7 @@ export class DraftPicksService {
         currentSeasonStartYear,
         windowDrafts: settings.pickTradingWindowDrafts,
         allowDraftPickTrading: settings.allowDraftPickTrading,
+        lockedPickIds: deals.lockedPickIds,
       });
 
       // V6 5.5 — a frozen pick names why and what lifts it.
@@ -199,19 +254,29 @@ export class DraftPicksService {
         conveysAfterPickId: pick.conveysAfterPickId,
         convertsToPickId: pick.convertsToPickId,
         owedToTeam: pick.owedToTeam,
-        // V6 6.1 — the terms in one line, the same wording as a trade's.
-        protectionText: protectionLabel(
-          pick.protectedTopN,
-          pick.protectionOutcome,
-          pick.protectionFinalYear,
-          {
-            rolloverTopN: pick.rolloverTopN,
-            convertSecondRounds: pick.convertSecondRounds,
-            conveysAfterYear: pick.conveysAfterPickId
-              ? pick.seasonStartYear - 1
-              : null,
+        protectionSteps: pick.protectionSteps,
+        secondRounds: pick.secondRounds,
+        keptByTeamId: pick.keptByTeamId,
+        // V8 item 5 — the terms in plain words, the trade review's wording.
+        protectionText: describeProtection(pick, {
+          lottery: levels.lottery,
+          keeperCity: cityOf(
+            teams.find(
+              (team) => team.id === (pick.keptByTeamId ?? pick.originalTeamId),
+            )?.name ?? '',
+          ),
+          second: (id) => {
+            const second = picks.find((one) => one.id === id);
+            return second
+              ? {
+                  year: second.seasonStartYear,
+                  city: cityOf(second.originalTeam.name),
+                }
+              : null;
           },
-        ),
+        }).replace(/\.$/, ''),
+        // V8 item 5 — a swap the pick is part of, still waiting on its draft.
+        swap: deals.swapOf(pick.id),
         // V6 6.2 — the protected own first the draft before, which lets this
         // first be traded as a conditional pick. Null when there is none.
         conditionalOn: (() => {
@@ -279,6 +344,8 @@ export class DraftPicksService {
       taxSeasons: taxRows,
       windowDrafts: settings.pickTradingWindowDrafts,
       allowDraftPickTrading: settings.allowDraftPickTrading,
+      // V8 item 5 — the protection levels this league's dropdowns offer.
+      protectionLevels: levels,
       teams,
       years: years.map((seasonStartYear) => ({
         seasonStartYear,

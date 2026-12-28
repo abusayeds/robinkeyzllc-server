@@ -51,6 +51,9 @@ model League {
   priorHonors              LeaguePriorHonor[]
   rollovers                LeagueRollover[]
   seasonArchives           LeagueSeasonArchive[]
+  pickSwaps                PickSwap[]
+  pickChoices              PickChoice[]
+  draftResolutions         DraftResolution[]
 
   @@index([createdById])
   @@index([visibility, isDeleted])

@@ -19,6 +19,13 @@ model LeagueSettings {
   // Rule 12.1 — picks may be traded this many drafts ahead. The commissioner
   // may change it; 7 is the rule book's own number.
   pickTradingWindowDrafts     Int     @default(7)
+  // V8 item 5 — the protection levels a traded pick may carry. Lottery teams:
+  // null = by league size (16 in 30 teams, half the league from 8 teams, no
+  // lottery below that); 0 = draft order by standings, no lottery. Max
+  // protection: null = half the league.
+  lotteryTeams                  Int?
+  blockBottomLotteryProtections Boolean @default(true)
+  maxPickProtection             Int?
   commissionerTradeApproval   Boolean @default(false)
 
   // V5 — the commissioner's import deadline. Until it passes, setup data such

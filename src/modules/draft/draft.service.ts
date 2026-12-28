@@ -1,6 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { leagueContracts } from './league-contracts';
-import { DraftFormat, DraftKind, Prisma } from '@prisma/client';
+import { DraftFormat, DraftKind, PickDealStatus, Prisma } from '@prisma/client';
+import { cityOf, lotterySize, resolveDraft } from './pick-terms';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { DraftPicksService } from './draft.picks.service';
@@ -18,6 +19,40 @@ import { FREEZE_LABEL } from './pick-freeze.rules';
 import { ListPoolDto } from './dto/list-pool.dto';
 import { SetDraftOrderDto } from './dto/set-draft-order.dto';
 import { UpdateDraftDto } from './dto/update-draft.dto';
+
+/** V8 item 5 — the pick fields a draft resolution reads and may change. */
+const PICK_STATE = {
+  id: true,
+  seasonStartYear: true,
+  round: true,
+  originalTeamId: true,
+  currentTeamId: true,
+  protectedTopN: true,
+  protectionOutcome: true,
+  protectionFinalYear: true,
+  rolloverTopN: true,
+  conveysAfterPickId: true,
+  protectionSteps: true,
+  secondRounds: true,
+  keptByTeamId: true,
+  owedToTeamId: true,
+  usedAt: true,
+} satisfies Prisma.DraftPickSelect;
+
+/** V8 item 5 — what a draft resolution changed, so it can be put back. */
+type ResolutionBefore = {
+  picks: ({ id: number } & Record<string, unknown> & {
+      protectionSteps?: unknown;
+      secondRounds?: unknown;
+    })[];
+  swaps: { id: number; status: PickDealStatus; result: string | null }[];
+  choices: {
+    id: number;
+    status: PickDealStatus;
+    chosenPickId: number | null;
+    result: string | null;
+  }[];
+};
 
 /** How many players a pool page returns at once. */
 const POOL_PAGE_SIZE = 25;
@@ -336,12 +371,201 @@ export class DraftService {
       );
     }
 
-    await this.prisma.$transaction([
-      this.prisma.draftOrderSlot.deleteMany({ where: { draftId: draft.id } }),
-      this.prisma.draftOrderSlot.createMany({ data: slots }),
-    ]);
+    await this.prisma.$transaction(async (tx) => {
+      // V8 item 5 — a rookie draft's order decides every protection, swap
+      // and better/worse deal in it. Setting the order again first puts
+      // back what the last order decided.
+      const resolved =
+        kind === DraftKind.rookie
+          ? await this.resolvePicks(tx, leagueId, draft, slots)
+          : slots;
+      await tx.draftOrderSlot.deleteMany({ where: { draftId: draft.id } });
+      await tx.draftOrderSlot.createMany({ data: resolved });
+    });
 
     return this.get(leagueId, kind);
+  }
+
+  /**
+   * V8 item 5 — undoes the draft's last resolution, then decides afresh:
+   * protections first, then swaps, then better/worse of picks. Returns the
+   * slots with who actually picks in each.
+   */
+  private async resolvePicks<
+    S extends {
+      round: number;
+      pickInRound: number;
+      teamId: number;
+      draftPickId: number | null;
+    },
+  >(
+    tx: Prisma.TransactionClient,
+    leagueId: number,
+    draft: { id: number; seasonStartYear: number },
+    slots: S[],
+  ): Promise<S[]> {
+    const year = draft.seasonStartYear;
+
+    const previous = await tx.draftResolution.findUnique({
+      where: { draftId: draft.id },
+    });
+    if (previous) {
+      const before = previous.before as unknown as ResolutionBefore;
+      for (const pick of before.picks ?? []) {
+        const { id, ...fields } = pick;
+        await tx.draftPick.update({
+          where: { id },
+          data: {
+            ...fields,
+            protectionSteps: fields.protectionSteps ?? Prisma.DbNull,
+            secondRounds: fields.secondRounds ?? Prisma.DbNull,
+          } as Prisma.DraftPickUncheckedUpdateInput,
+        });
+      }
+      for (const swap of before.swaps ?? []) {
+        await tx.pickSwap.update({
+          where: { id: swap.id },
+          data: { status: swap.status, result: swap.result },
+        });
+      }
+      for (const choice of before.choices ?? []) {
+        await tx.pickChoice.update({
+          where: { id: choice.id },
+          data: {
+            status: choice.status,
+            chosenPickId: choice.chosenPickId,
+            result: choice.result,
+          },
+        });
+      }
+      await tx.draftResolution.delete({ where: { id: previous.id } });
+    }
+
+    const [teams, settings, picks, swaps, choices] = await Promise.all([
+      tx.team.findMany({
+        where: { leagueId },
+        select: { id: true, name: true },
+      }),
+      tx.leagueSettings.findUnique({
+        where: { leagueId },
+        select: { lotteryTeams: true },
+      }),
+      tx.draftPick.findMany({
+        where: { leagueId, seasonStartYear: { gte: year } },
+        select: PICK_STATE,
+      }),
+      tx.pickSwap.findMany({
+        where: { leagueId, seasonStartYear: year, status: 'pending' },
+        orderBy: { id: 'asc' },
+      }),
+      tx.pickChoice.findMany({
+        where: { leagueId, seasonStartYear: year, status: 'pending' },
+        orderBy: { id: 'asc' },
+      }),
+    ]);
+    if (
+      !picks.some(
+        (pick) => pick.seasonStartYear === year && pick.protectedTopN,
+      ) &&
+      swaps.length === 0 &&
+      choices.length === 0
+    ) {
+      return slots;
+    }
+
+    // Each seat's pick is picked by whoever holds it now.
+    const holder = new Map(picks.map((pick) => [pick.id, pick.currentTeamId]));
+    const names = new Map(teams.map((team) => [team.id, cityOf(team.name)]));
+    const outcome = resolveDraft({
+      year,
+      slots: slots.map((slot) => ({
+        round: slot.round,
+        pickInRound: slot.pickInRound,
+        teamId: slot.draftPickId
+          ? (holder.get(slot.draftPickId) ?? slot.teamId)
+          : slot.teamId,
+        draftPickId: slot.draftPickId,
+      })),
+      picks,
+      swaps,
+      choices,
+      lottery: lotterySize(teams.length, settings?.lotteryTeams ?? null),
+      city: (teamId) => names.get(teamId) ?? 'Team',
+    });
+
+    const before: ResolutionBefore = {
+      // Only the fields a resolution may change are put back.
+      picks: outcome.changes.map((one) => {
+        const pick = picks.find((row) => row.id === one.id)!;
+        return {
+          id: pick.id,
+          currentTeamId: pick.currentTeamId,
+          protectedTopN: pick.protectedTopN,
+          protectionOutcome: pick.protectionOutcome,
+          protectionFinalYear: pick.protectionFinalYear,
+          rolloverTopN: pick.rolloverTopN,
+          conveysAfterPickId: pick.conveysAfterPickId,
+          protectionSteps: pick.protectionSteps,
+          secondRounds: pick.secondRounds,
+          keptByTeamId: pick.keptByTeamId,
+          owedToTeamId: pick.owedToTeamId,
+        };
+      }),
+      swaps: swaps.map((swap) => ({
+        id: swap.id,
+        status: swap.status,
+        result: swap.result,
+      })),
+      choices: choices.map((choice) => ({
+        id: choice.id,
+        status: choice.status,
+        chosenPickId: choice.chosenPickId,
+        result: choice.result,
+      })),
+    };
+
+    for (const one of outcome.changes) {
+      const { id, ...fields } = one;
+      const data: Record<string, unknown> = { ...fields };
+      if ('protectionSteps' in fields)
+        data.protectionSteps = fields.protectionSteps ?? Prisma.DbNull;
+      if ('secondRounds' in fields)
+        data.secondRounds = fields.secondRounds ?? Prisma.DbNull;
+      await tx.draftPick.update({
+        where: { id },
+        data: data as Prisma.DraftPickUncheckedUpdateInput,
+      });
+    }
+    for (const swap of outcome.swapStatus) {
+      await tx.pickSwap.update({
+        where: { id: swap.id },
+        data: { status: swap.status, result: swap.result },
+      });
+    }
+    for (const choice of outcome.choiceStatus) {
+      await tx.pickChoice.update({
+        where: { id: choice.id },
+        data: {
+          status: 'decided',
+          chosenPickId: choice.chosenPickId,
+          result: choice.result,
+        },
+      });
+    }
+    await tx.draftResolution.create({
+      data: {
+        leagueId,
+        draftId: draft.id,
+        seasonStartYear: year,
+        before: before as unknown as Prisma.InputJsonValue,
+        results: outcome.results as unknown as Prisma.InputJsonValue,
+      },
+    });
+
+    return slots.map((slot, index) => ({
+      ...slot,
+      teamId: outcome.slots[index].teamId,
+    }));
   }
 
   /**

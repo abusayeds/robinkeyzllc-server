@@ -1,0 +1,83 @@
+// V8 item 5 — pick swaps, better/worse of picks, and what the draft order
+// decided for every protection, swap and better/worse deal in a draft.
+
+// A swap right. Whoever holds holderPickId may swap it for givingPickId once
+// the draft order is set, and Avora does it automatically when that makes
+// the holder's pick better. The right sits on the two picks, so if either
+// one is traded later the swap goes with it.
+model PickSwap {
+  id       Int  @id @default(autoincrement())
+  leagueId Int
+  tradeId  Int?
+
+  seasonStartYear Int
+  round           Int
+
+  // The sending team's pick, which may be swapped away.
+  givingPickId Int
+  // The receiving team's pick, which holds the right.
+  holderPickId Int
+  // No swap if the giving pick lands in the top N. Null: no swap protection.
+  protectionTopN Int?
+
+  status PickDealStatus @default(pending)
+  // What the draft order decided, in plain words.
+  result String?
+  note   String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+
+  @@index([leagueId, seasonStartYear])
+}
+
+// The better or worse of 2-3 picks in one draft and round, all owned by the
+// sending team. Protection already on a pick applies first; the picks left
+// over stay with the sending team.
+model PickChoice {
+  id       Int  @id @default(autoincrement())
+  leagueId Int
+  tradeId  Int?
+
+  seasonStartYear Int
+  round           Int
+  mode            PickChoiceMode
+  pickIds         Int[]
+
+  fromTeamId Int
+  toTeamId   Int
+
+  status       PickDealStatus @default(pending)
+  chosenPickId Int?
+  result       String?
+  note         String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+
+  @@index([leagueId, seasonStartYear])
+}
+
+// What setting a draft order decided. `before` holds the picks, swaps and
+// better/worse deals as they were, so setting the order again first puts
+// them back and then decides afresh.
+model DraftResolution {
+  id              Int @id @default(autoincrement())
+  leagueId        Int
+  draftId         Int @unique
+  seasonStartYear Int
+
+  before  Json
+  // [{ kind, pickId?, swapId?, choiceId?, status, message, nextPickId? }]
+  results Json
+
+  createdAt DateTime @default(now())
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+
+  @@index([leagueId])
+}

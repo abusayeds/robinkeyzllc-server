@@ -4,6 +4,7 @@ import {
   ArrayMinSize,
   IsArray,
   IsEnum,
+  IsIn,
   IsInt,
   IsOptional,
   IsString,
@@ -13,10 +14,57 @@ import {
   ValidateNested,
 } from 'class-validator';
 import {
+  PickChoiceMode,
   PickProtectionOutcome,
   TradeAssetKind,
   TradeTakeIn,
 } from '@prisma/client';
+
+export class ProtectionStepDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(2000)
+  @Max(2100)
+  year!: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(60)
+  topN!: number;
+}
+
+export class ProtectionStepsDto {
+  @IsArray()
+  @ArrayMinSize(1)
+  @ArrayMaxSize(10)
+  @ValidateNested({ each: true })
+  @Type(() => ProtectionStepDto)
+  steps!: ProtectionStepDto[];
+
+  @IsIn(['convert', 'unprotected', 'gone'])
+  then!: 'convert' | 'unprotected' | 'gone';
+}
+
+export class SecondRoundDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(2000)
+  @Max(2100)
+  year!: number;
+
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  pickId!: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(60)
+  topN?: number | null;
+}
 
 export class TradeAssetDto {
   @IsEnum(TradeAssetKind)
@@ -108,6 +156,48 @@ export class TradeAssetDto {
   @IsInt()
   @Min(1)
   conveysAfterPickId?: number;
+
+  // V8 item 5 — "protection changes each year": the later years and what
+  // happens after the last one. Checked by the service.
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ProtectionStepsDto)
+  protectionSteps?: ProtectionStepsDto;
+
+  // V8 item 5 — the 2nd round picks a conversion turns into, 1 to 4.
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(4)
+  @ValidateNested({ each: true })
+  @Type(() => SecondRoundDto)
+  secondRounds?: SecondRoundDto[];
+
+  // V8 item 5 — a swap: the receiver's pick this pick may be swapped with,
+  // and the swap protection (no swap if this pick lands in the top N).
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  swapWithPickId?: number;
+
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  @Max(60)
+  swapTopN?: number;
+
+  // V8 item 5 — kind pickChoice: the better or worse of 2-3 picks.
+  @IsOptional()
+  @IsEnum(PickChoiceMode)
+  choiceMode?: PickChoiceMode;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(3)
+  @IsInt({ each: true })
+  @Type(() => Number)
+  choicePickIds?: number[];
 
   // V6 5.2 — the receiving team takes this player in with one of its salary
   // exceptions instead of matching salary. Left out means salary matching.

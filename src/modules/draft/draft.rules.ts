@@ -114,6 +114,8 @@ export type PickShape = {
   usedAt: Date | null;
   /** V6 6.2 — set on a conditional pick. */
   conveysAfterPickId?: number | null;
+  /** V8 item 5 — the team that keeps it if the protection holds. */
+  keptByTeamId?: number | null;
 };
 
 export type UntradeableReason =
@@ -122,7 +124,8 @@ export type UntradeableReason =
   | 'frozen'
   | 'outsideWindow'
   | 'backToBack'
-  | 'owedUnderProtection';
+  | 'owedUnderProtection'
+  | 'inBetterOrWorse';
 
 export const UNTRADEABLE_MESSAGE: Record<UntradeableReason, string> = {
   used: 'This pick has already been used in a draft.',
@@ -133,6 +136,8 @@ export const UNTRADEABLE_MESSAGE: Record<UntradeableReason, string> = {
     "Stepien rule: on its own, trading this would leave the team without a first-round pick in two drafts in a row. Include another team's first in one of those drafts, or make it a conditional pick if it follows a protected first the team owes.",
   owedUnderProtection:
     'Still owed to another team under a protection, rollover or conversion.',
+  inBetterOrWorse:
+    'In a better or worse of picks deal still waiting on its draft order.',
 };
 
 /**
@@ -149,6 +154,8 @@ export function untradeableReason(
     currentSeasonStartYear: number;
     windowDrafts: number;
     allowDraftPickTrading: boolean;
+    /** V8 item 5 — picks in a pending better/worse deal. */
+    lockedPickIds?: number[];
   },
 ): UntradeableReason | null {
   if (pick.usedAt) return 'used';
@@ -172,10 +179,12 @@ export function untradeableReason(
   // current owner's to trade on.
   if (
     pick.protectedTopN !== null &&
-    pick.currentTeamId === pick.originalTeamId
+    pick.currentTeamId === (pick.keptByTeamId ?? pick.originalTeamId)
   ) {
     return 'owedUnderProtection';
   }
+
+  if (options.lockedPickIds?.includes(pick.id)) return 'inBetterOrWorse';
 
   // V6 6.2 — the Stepien rule, for this pick alone: would trading it leave
   // the team holding it without a first in two future drafts in a row? The

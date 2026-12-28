@@ -155,6 +155,8 @@ export class NewsPublisher {
           seasonStartYear: number;
           round: number;
           originalTeamAbbr: string | null;
+          /** V8 item 5 — a swap or a better/worse deal names itself. */
+          label?: string;
         } | null;
       }[];
       /** The last season of each moving player's deal, by player name. */
@@ -181,10 +183,15 @@ export class NewsPublisher {
               input.throughByPlayer.get(asset.player?.name ?? '') ?? null,
           })),
         picks: received
-          .filter((asset) => asset.kind === TradeAssetKind.draftPick)
+          .filter(
+            (asset) =>
+              asset.kind === TradeAssetKind.draftPick ||
+              asset.kind === TradeAssetKind.pickChoice,
+          )
           .map((asset) => ({
             label: asset.pick
-              ? pickLabel(asset.pick.seasonStartYear, asset.pick.round)
+              ? (asset.pick.label ??
+                pickLabel(asset.pick.seasonStartYear, asset.pick.round))
               : 'Draft pick',
             originalTeamAbbr: asset.pick?.originalTeamAbbr ?? null,
           })),

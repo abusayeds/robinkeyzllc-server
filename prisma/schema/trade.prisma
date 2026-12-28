@@ -102,6 +102,18 @@ model TradeAsset {
   convertSecondRounds Int?
   conveysAfterPickId  Int?
 
+  // V8 item 5 — "changes each year" steps and the 2nd round picks a
+  // conversion turns into, in the same shape as DraftPick's.
+  protectionSteps Json?
+  secondRounds    Json?
+  // V8 item 5 — a swap: draftPickId is the sender's pick, swapWithPickId the
+  // receiver's pick it may be swapped with, swapTopN the swap protection.
+  swapWithPickId  Int?
+  swapTopN        Int?
+  // V8 item 5 — the better or worse of these picks (kind pickChoice).
+  choiceMode      PickChoiceMode?
+  choicePickIds   Int[]           @default([])
+
   // V6 5.2 — the receiving team takes this player in with one of its salary
   // exceptions instead of matching salary. Null means salary matching (and
   // any traded player exception the team put in). takeInDpeId names the

@@ -52,6 +52,24 @@ enum PickProtectionOutcome {
   rollover
   convert
   end
+  // V8 item 5 — rolls over with a protection that changes each year, then
+  // converts, conveys unprotected or is gone (DraftPick.protectionSteps).
+  changesEachYear
+}
+
+// V8 item 5 — the other team gets the better or the worse of 2-3 picks.
+enum PickChoiceMode {
+  better
+  worse
+}
+
+// V8 item 5 — a pick swap or a better/worse deal: waiting on its draft
+// order, then swapped, not used or decided.
+enum PickDealStatus {
+  pending
+  swapped
+  notUsed
+  decided
 }
 
 // V6 5.5 — why a first-round pick is frozen. Each reason has its own unfreeze
@@ -322,6 +340,8 @@ enum TradeAssetKind {
   player
   tradeException
   draftPick
+  // V8 item 5 — the better or worse of 2-3 of the sender's picks.
+  pickChoice
 }
 
 // A league's two halves. Fantasy conferences, not the NBA's: a team is put

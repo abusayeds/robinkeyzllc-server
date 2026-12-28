@@ -1,4 +1,5 @@
 import type { TaxPill } from '../cap/tax-history.rules';
+import { seasonLabel } from '../../utils/season';
 
 /**
  * V6 5.5 (PDF pages 26-27) — frozen first-round picks, as plain functions.
@@ -81,8 +82,9 @@ export const FREEZE_LABEL: Record<FreezeReason, string> = {
 };
 
 /**
- * What it takes to unfreeze it, e.g. "Unfreezes if under the 2nd apron in 2
- * of the next 3 seasons."
+ * What it takes to unfreeze it. V8 item 13 — word for word what the
+ * commissioner's Edit pick dialog says, e.g. "Unfreezes if under the 2nd
+ * apron in 3 of 2027-28 to 2030-31. So far: 0 of 0 counted."
  */
 export function unfreezeText(
   reason: FreezeReason,
@@ -91,14 +93,14 @@ export function unfreezeText(
   movedToEndOfRound: boolean,
 ): string {
   if (reason === 'repeatTaxpayer') {
-    return 'Unfreezes at the trade deadline where the team is no longer a Repeat Taxpayer.';
+    return 'Stays frozen until the team’s Repeat Taxpayer status resets.';
   }
   const clock = secondApronClock(frozenInSeason, pillOf);
   if (movedToEndOfRound || clock.moveToEnd) {
-    return 'Frozen for good: over the 2nd apron in 2 of the 4 seasons after the freeze. Move to end of round.';
+    return `Frozen for good: over the 2nd apron in ${Math.max(clock.over, MOVE_TO_END_OVER)} of the 4 seasons after the freeze. Move to end of round.`;
   }
-  const needed = Math.max(0, UNFREEZE_UNDER - clock.under);
-  return `Unfreezes if under the 2nd apron in ${needed} of the next ${clock.left} ${clock.left === 1 ? 'season' : 'seasons'}.`;
+  const counted = FREEZE_WINDOW - clock.left;
+  return `Unfreezes if under the 2nd apron in ${UNFREEZE_UNDER} of ${seasonLabel(frozenInSeason + 1)} to ${seasonLabel(frozenInSeason + FREEZE_WINDOW)}. So far: ${clock.under} of ${counted} counted.`;
 }
 
 /**

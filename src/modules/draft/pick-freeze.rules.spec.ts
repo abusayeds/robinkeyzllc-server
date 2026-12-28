@@ -78,13 +78,24 @@ describe('secondApronClock', () => {
     expect(clock).toMatchObject({ over: 2, unfreeze: false, moveToEnd: true });
   });
 
-  it('describes what is left, as the PDF writes it', () => {
+  // V8 item 13 — the commissioner dialog's wording, everywhere.
+  it('describes what is left, as the commissioner dialog writes it', () => {
     const pillOf = history({ 2024: 'under' });
     expect(unfreezeText('secondApron', 2023, pillOf, false)).toBe(
-      'Unfreezes if under the 2nd apron in 2 of the next 3 seasons.',
+      'Unfreezes if under the 2nd apron in 3 of 2024-25 to 2027-28. So far: 1 of 1 counted.',
     );
-    expect(unfreezeText('repeatTaxpayer', 2025, pillOf, false)).toContain(
-      'no longer a Repeat Taxpayer',
+    expect(unfreezeText('repeatTaxpayer', 2025, pillOf, false)).toBe(
+      'Stays frozen until the team’s Repeat Taxpayer status resets.',
+    );
+    expect(
+      unfreezeText(
+        'secondApron',
+        2023,
+        history({ 2024: 'overSecondApron', 2025: 'overSecondApron' }),
+        false,
+      ),
+    ).toBe(
+      'Frozen for good: over the 2nd apron in 2 of the 4 seasons after the freeze. Move to end of round.',
     );
   });
 });

@@ -58,6 +58,25 @@ export type BdlGame = {
   visitor_team: BdlTeam;
 };
 
+/** V8 item 9: one season of one player's contract, from /v1/contracts/teams. */
+export type BdlContractSeason = {
+  player_id: number;
+  season: number;
+  team_id: number;
+  cap_hit: number | null;
+  base_salary: number | null;
+};
+
+/** V8 item 9: one deal, from /v1/contracts/players/aggregate. */
+export type BdlContractAggregate = {
+  player_id: number;
+  start_year: number;
+  end_year: number;
+  contract_type: string | null;
+  contract_status: string | null;
+  contract_notes: string[] | null;
+};
+
 /** One player's line, the shape both /stats and /box_scores use. */
 export type BdlStatLine = {
   min: string | null;
@@ -271,6 +290,30 @@ export class BalldontlieClient {
    */
   async boxScores(date: string): Promise<BdlBoxScore[]> {
     const page = await this.get<BdlBoxScore>('/v1/box_scores', { date });
+    return page.data ?? [];
+  }
+
+  /**
+   * V8 item 9: one team's contracts for one season (cap hit per player).
+   * GOAT only.
+   */
+  teamContracts(bdlTeamId: number, season: number) {
+    return this.paginate<BdlContractSeason>('/v1/contracts/teams', {
+      team_id: String(bdlTeamId),
+      season: String(season),
+    });
+  }
+
+  /**
+   * V8 item 9: a player's deals, current and past, with their type and the
+   * notes that carry options and guarantees. One request per player: the
+   * endpoint takes nothing but a player_id.
+   */
+  async contractAggregates(bdlPlayerId: number) {
+    const page = await this.get<BdlContractAggregate>(
+      '/v1/contracts/players/aggregate',
+      { player_id: String(bdlPlayerId) },
+    );
     return page.data ?? [];
   }
 

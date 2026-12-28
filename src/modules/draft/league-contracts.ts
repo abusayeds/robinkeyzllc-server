@@ -28,6 +28,7 @@ export async function copyGlobalContracts(
       guaranteeType: true,
       guaranteedAmount: true,
       endSeasonStartYear: true,
+      contractType: true,
     },
   });
   await db.leagueContractReference.deleteMany({ where: { leagueId } });

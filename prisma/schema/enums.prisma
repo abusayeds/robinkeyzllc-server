@@ -311,6 +311,8 @@ enum SyncJob {
   rankingLock
   rankingWeights
   rankingBackfill
+  // V8 item 9: real contracts, from /v1/contracts/teams and the aggregates.
+  contracts
 }
 
 enum SyncStatus {

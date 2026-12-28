@@ -137,6 +137,16 @@ export class NbaNightlyService {
       // row saying what happened.
       this.logger.error(`Nightly sync failed: ${message}`);
     }
+
+    // V8 item 9: contracts last, on their own, so a slow or failing contract
+    // pull never holds up the games, stats or the week's results.
+    try {
+      await this.syncService.syncContracts();
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'Unknown contract failure';
+      this.logger.error(`Contract sync failed: ${message}`);
+    }
   }
 
   /**
@@ -206,8 +216,8 @@ export class NbaNightlyService {
     const today = new Date();
     today.setUTCHours(0, 0, 0, 0);
 
-    const [lastGames, lastStats, weeksDue, playoffWeeksDue] = await Promise.all(
-      [
+    const [lastGames, lastStats, weeksDue, playoffWeeksDue, lastContracts] =
+      await Promise.all([
         this.prisma.syncRun.findFirst({
           where: { job: 'games' },
           orderBy: { startedAt: 'desc' },
@@ -230,8 +240,11 @@ export class NbaNightlyService {
             phase: WeekPhase.playoffs,
           },
         }),
-      ],
-    );
+        this.prisma.syncRun.findFirst({
+          where: { job: 'contracts' },
+          orderBy: { startedAt: 'desc' },
+        }),
+      ]);
 
     return {
       schedule: NIGHTLY,
@@ -239,6 +252,8 @@ export class NbaNightlyService {
       keyConfigured: this.bdl.isConfigured,
       lastGamesSync: lastGames,
       lastStatsSync: lastStats,
+      // V8 item 9: when contracts last synced.
+      lastContractSync: lastContracts,
       weeksAwaitingSettlement: weeksDue + playoffWeeksDue,
     };
   }

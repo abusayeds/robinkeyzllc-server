@@ -239,6 +239,26 @@ export class NbaController {
     });
   }
 
+  /**
+   * V8 item 9: real NBA contracts into the global contract database.
+   *
+   * Started and answered at once: the pull is several hundred requests and
+   * runs for minutes, longer than a proxy waits. The run's own SyncRun row
+   * (shown as "Last Contract Sync") says when it finished and how it went.
+   */
+  @Post('contracts')
+  @Auth(role.superAdmin)
+  contracts(@Res() res: Response) {
+    const data = this.nbaSyncService.startContractSync();
+
+    sendResponse(res, {
+      statusCode: HttpStatus.ACCEPTED,
+      success: true,
+      message: 'NBA contract sync started',
+      data,
+    });
+  }
+
   /** Who is hurt right now. Replaces the whole board each run. */
   @Post('injuries')
   @Auth(role.superAdmin)

@@ -12,7 +12,7 @@ import {
   Res,
 } from '@nestjs/common';
 import { refreshLeagueContracts } from './league-contracts';
-import { DraftKind } from '@prisma/client';
+import { DraftKind, LeagueSetupMode } from '@prisma/client';
 import type { Response } from 'express';
 import { CurrentLeague } from '../../common/decorators/current-league.decorator';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
@@ -56,6 +56,29 @@ export class DraftController {
     private readonly liveService: DraftLiveService,
     private readonly prisma: PrismaService,
   ) {}
+
+  /**
+   * The draft kind from the path. V8 item 9: an import league has no startup
+   * draft, so nothing about one can be read or changed there.
+   */
+  private async kindFor(leagueId: number, value: string) {
+    const kind = parseKind(value);
+    if (kind === DraftKind.startup) await this.assertStartupLeague(leagueId);
+    return kind;
+  }
+
+  private async assertStartupLeague(leagueId: number) {
+    const settings = await this.prisma.leagueSettings.findUnique({
+      where: { leagueId },
+      select: { setupMode: true },
+    });
+    if (settings?.setupMode === LeagueSetupMode.import) {
+      throw new AppError(
+        HttpStatus.BAD_REQUEST,
+        'This league was imported, so it has no startup draft.',
+      );
+    }
+  }
 
   // ---------------------------------------------------------------- picks
 
@@ -142,7 +165,10 @@ export class DraftController {
     @Param('leagueId', ParseIntPipe) leagueId: number,
     @Param('kind') kind: string,
   ) {
-    const data = await this.draftService.get(leagueId, parseKind(kind));
+    const data = await this.draftService.get(
+      leagueId,
+      await this.kindFor(leagueId, kind),
+    );
 
     sendResponse(res, {
       statusCode: HttpStatus.OK,
@@ -162,7 +188,7 @@ export class DraftController {
   ) {
     const data = await this.draftService.update(
       leagueId,
-      parseKind(kind),
+      await this.kindFor(leagueId, kind),
       body,
     );
 
@@ -184,7 +210,7 @@ export class DraftController {
   ) {
     const data = await this.draftService.setOrder(
       leagueId,
-      parseKind(kind),
+      await this.kindFor(leagueId, kind),
       body,
     );
 
@@ -205,9 +231,13 @@ export class DraftController {
     @Param('kind') kind: string,
     @Query('randomize') randomize?: string,
   ) {
-    const data = await this.draftService.buildOrder(leagueId, parseKind(kind), {
-      randomize: randomize === 'true',
-    });
+    const data = await this.draftService.buildOrder(
+      leagueId,
+      await this.kindFor(leagueId, kind),
+      {
+        randomize: randomize === 'true',
+      },
+    );
 
     sendResponse(res, {
       statusCode: HttpStatus.OK,
@@ -228,7 +258,11 @@ export class DraftController {
     @Param('kind') kind: string,
     @Query() query: ListPoolDto,
   ) {
-    const data = await this.draftService.pool(leagueId, parseKind(kind), query);
+    const data = await this.draftService.pool(
+      leagueId,
+      await this.kindFor(leagueId, kind),
+      query,
+    );
 
     sendResponse(res, {
       statusCode: HttpStatus.OK,
@@ -252,7 +286,7 @@ export class DraftController {
   ) {
     const data = await this.liveService.board(
       leagueId,
-      parseKind(kind),
+      await this.kindFor(leagueId, kind),
       userId,
     );
 
@@ -271,6 +305,7 @@ export class DraftController {
     @Res() res: Response,
     @Param('leagueId', ParseIntPipe) leagueId: number,
   ) {
+    await this.assertStartupLeague(leagueId);
     const data = await refreshLeagueContracts(this.prisma, leagueId);
 
     sendResponse(res, {
@@ -288,7 +323,10 @@ export class DraftController {
     @Param('leagueId', ParseIntPipe) leagueId: number,
     @Param('kind') kind: string,
   ) {
-    const data = await this.liveService.start(leagueId, parseKind(kind));
+    const data = await this.liveService.start(
+      leagueId,
+      await this.kindFor(leagueId, kind),
+    );
 
     sendResponse(res, {
       statusCode: HttpStatus.OK,
@@ -313,7 +351,7 @@ export class DraftController {
   ) {
     const data = await this.liveService.setPreferences(
       leagueId,
-      parseKind(kind),
+      await this.kindFor(leagueId, kind),
       userId,
       body,
     );
@@ -338,7 +376,7 @@ export class DraftController {
   ) {
     const data = await this.liveService.pick(
       leagueId,
-      parseKind(kind),
+      await this.kindFor(leagueId, kind),
       body.playerId,
       userId,
       canManageAnyTeam === true,

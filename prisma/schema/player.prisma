@@ -143,8 +143,9 @@ model PlayerAlias {
 
 // The global contract database: what a player is really paid in the NBA.
 //
-// Not from balldontlie — it publishes no contract endpoint. These rows are
-// loaded by the Super Admin and are the same for every league, which is what
+// V8 item 9: filled nightly from balldontlie's contract endpoints (source
+// "balldontlie"); a Super Admin import still works for anyone the feed lacks.
+// The rows are the same for every league, which is what
 // makes them the source a Startup league draws from. A league's own Contract
 // rows always win over this; it is reference only.
 model PlayerContractReference {
@@ -163,6 +164,10 @@ model PlayerContractReference {
 
   // The last season of the real deal, for "thru 2028" on a card.
   endSeasonStartYear Int?
+
+  // V8 item 9: rookie scale, two-way and the rest, so a drafted player
+  // joins on the kind of deal he really has.
+  contractType ContractType @default(standard)
 
   source    String   @default("superAdmin")
   updatedAt DateTime @updatedAt
@@ -189,6 +194,7 @@ model LeagueContractReference {
   guaranteeType      GuaranteeType       @default(full)
   guaranteedAmount   Int?
   endSeasonStartYear Int?
+  contractType       ContractType        @default(standard)
 
   copiedAt DateTime @default(now())
 

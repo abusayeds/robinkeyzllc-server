@@ -5,6 +5,14 @@ import { PrismaService } from '../../prisma/prisma.service';
 import { normalizePlayerName } from '../player/player.normalize';
 import { BalldontlieClient, BdlTeam } from './balldontlie.client';
 import { recalculateYearsOfService } from './years-of-service';
+import { feedSeasons } from './contract-feed';
+
+/**
+ * V8 item 9: how many seasons of contract are asked for, from this one on.
+ * The longest NBA deal runs five years and an extension can start after the
+ * current one, so seven covers every live contract.
+ */
+const CONTRACT_SEASONS = 7;
 
 /**
  * balldontlie sends a game's date as an ISO instant. A game belongs to the
@@ -33,6 +41,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 @Injectable()
 export class NbaSyncService {
   private readonly logger = new Logger(NbaSyncService.name);
+  /** V8 item 9: one contract pull at a time, by hand or from the nightly. */
+  private contractsRunning = false;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -641,6 +651,154 @@ export class NbaSyncService {
       }
     });
   }
+  /**
+   * V8 item 9: real NBA contracts into the global contract database.
+   *
+   * Each current team's cap sheet is read season by season (cap hit per
+   * player), then each player's deals for the type, options and guarantees.
+   * A player the feed covers has his rows from this season on replaced; a
+   * row balldontlie wrote earlier for a player no longer under contract is
+   * removed. Rows a Super Admin loaded for someone the feed lacks stay.
+   * Startup leagues keep their own copy, so nothing here changes a league
+   * whose draft has begun.
+   */
+  /** Starts `syncContracts` in the background, unless one is running. */
+  startContractSync() {
+    if (this.contractsRunning) {
+      throw new AppError(
+        HttpStatus.CONFLICT,
+        'A contract sync is already running.',
+      );
+    }
+    if (!this.bdl.isConfigured) {
+      throw new AppError(
+        HttpStatus.FAILED_DEPENDENCY,
+        'No balldontlie API key is configured, so there is nothing to sync from.',
+      );
+    }
+    // Its failure is already written to its SyncRun row.
+    void this.syncContracts().catch(() => undefined);
+    return { started: true };
+  }
+
+  async syncContracts() {
+    if (this.contractsRunning) {
+      throw new AppError(
+        HttpStatus.CONFLICT,
+        'A contract sync is already running.',
+      );
+    }
+    this.contractsRunning = true;
+    try {
+      // Nothing else can be running now, so a "running" row was cut off by a
+      // restart; say so rather than leave it looking alive.
+      await this.prisma.syncRun.updateMany({
+        where: { job: SyncJob.contracts, status: SyncStatus.running },
+        data: {
+          status: SyncStatus.failed,
+          finishedAt: new Date(),
+          error: 'Interrupted: the server restarted during the run.',
+        },
+      });
+      return await this.pullContracts();
+    } finally {
+      this.contractsRunning = false;
+    }
+  }
+
+  private async pullContracts() {
+    return this.run(SyncJob.contracts, async (record) => {
+      const now = new Date();
+      // balldontlie numbers a season by the year it starts; it turns over in
+      // July, when the new league year begins.
+      const fromSeason =
+        now.getUTCMonth() >= 6
+          ? now.getUTCFullYear()
+          : now.getUTCFullYear() - 1;
+
+      const teams = await this.prisma.nbaTeam.findMany({
+        where: { isCurrent: true },
+        select: { bdlTeamId: true },
+      });
+
+      const salaries = new Map<number, Map<number, number>>();
+      for (const team of teams) {
+        for (let i = 0; i < CONTRACT_SEASONS; i += 1) {
+          const season = fromSeason + i;
+          for await (const { rows } of this.bdl.teamContracts(
+            team.bdlTeamId,
+            season,
+          )) {
+            for (const row of rows) {
+              // The feed lists a two-way deal with no figures at all; it is
+              // kept at 0 so the player still joins on a two-way contract.
+              const amount = row.cap_hit || row.base_salary || 0;
+              const byPlayer =
+                salaries.get(row.player_id) ?? new Map<number, number>();
+              byPlayer.set(season, amount);
+              salaries.set(row.player_id, byPlayer);
+            }
+          }
+        }
+      }
+
+      const players = await this.prisma.player.findMany({
+        where: { bdlPlayerId: { in: [...salaries.keys()] } },
+        select: { id: true, bdlPlayerId: true },
+      });
+      record.skipped += salaries.size - players.length;
+
+      const seen: number[] = [];
+      for (const player of players) {
+        const bySeason = salaries.get(player.bdlPlayerId as number);
+        if (!bySeason) continue;
+        const aggregates = await this.bdl.contractAggregates(
+          player.bdlPlayerId as number,
+        );
+        await sleep(AVERAGES_DELAY_MS);
+
+        const rows = feedSeasons(bySeason, aggregates, fromSeason, now);
+        if (rows.length === 0) {
+          record.skipped += 1;
+          continue;
+        }
+
+        const existing = await this.prisma.playerContractReference.count({
+          where: { playerId: player.id, seasonStartYear: { gte: fromSeason } },
+        });
+        await this.prisma.$transaction([
+          this.prisma.playerContractReference.deleteMany({
+            where: {
+              playerId: player.id,
+              seasonStartYear: { gte: fromSeason },
+            },
+          }),
+          this.prisma.playerContractReference.createMany({
+            data: rows.map((row) => ({
+              ...row,
+              playerId: player.id,
+              source: 'balldontlie',
+            })),
+          }),
+        ]);
+        if (existing > 0) record.updated += 1;
+        else record.created += 1;
+        seen.push(player.id);
+      }
+
+      // Only when the feed actually answered, as with injuries.
+      if (seen.length > 0) {
+        await this.prisma.playerContractReference.deleteMany({
+          where: {
+            source: 'balldontlie',
+            seasonStartYear: { gte: fromSeason },
+            playerId: { notIn: seen },
+          },
+        });
+      }
+    });
+  }
+
   async history(limit = 20) {
     return this.prisma.syncRun.findMany({
       orderBy: { startedAt: 'desc' },

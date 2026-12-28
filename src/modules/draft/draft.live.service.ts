@@ -675,36 +675,10 @@ export class DraftLiveService {
 
     const isRookie = draft.kind === DraftKind.rookie;
 
-    // Rule 11.8 — a drafted rookie takes no roster spot, so only a startup
-    // pick has to fit. Checked against the league's own maximum.
-    if (!isRookie) {
-      const [settings, rostered] = await Promise.all([
-        this.prisma.leagueSettings.findUnique({
-          where: { leagueId: draft.leagueId },
-          select: { maxRosterSize: true },
-        }),
-        this.prisma.leaguePlayer.count({
-          where: {
-            leagueId: draft.leagueId,
-            teamId: slot.teamId,
-            status: LeaguePlayerStatus.rostered,
-            slotType: { not: RosterSlotType.twoWay },
-          },
-        }),
-      ]);
-
-      if (settings && rostered >= settings.maxRosterSize) {
-        throw new AppError(
-          HttpStatus.BAD_REQUEST,
-          `This roster is full at ${settings.maxRosterSize} players.`,
-        );
-      }
-    }
-
     // A startup pick is a roster move, so the player arrives on the contract
-    // he really has. That comes from the global contract database rather than
-    // from balldontlie, which publishes no contract endpoint. Nothing there
-    // for him means he joins with no contract and the commissioner sets one.
+    // he really has, from the global contract database (V8 item 9: filled
+    // from balldontlie). Nothing there for him means he joins with no
+    // contract and the commissioner sets one.
     const reference = isRookie
       ? null
       : // Dynamic FA §16: the league's own copy, never the live global table.
@@ -714,6 +688,40 @@ export class DraftLiveService {
           draft.seasonStartYear,
           [playerId],
         );
+    // V8 item 9: a two-way deal takes a two-way spot, as it would anywhere.
+    const contractType = reference?.[0]?.contractType ?? ContractType.standard;
+    const twoWay = contractType === ContractType.twoWay;
+
+    // Rule 11.8 — a drafted rookie takes no roster spot, so only a startup
+    // pick has to fit. Checked against the league's own maximum.
+    if (!isRookie) {
+      const [settings, rostered] = await Promise.all([
+        this.prisma.leagueSettings.findUnique({
+          where: { leagueId: draft.leagueId },
+          select: { maxRosterSize: true, maxTwoWay: true },
+        }),
+        this.prisma.leaguePlayer.count({
+          where: {
+            leagueId: draft.leagueId,
+            teamId: slot.teamId,
+            status: LeaguePlayerStatus.rostered,
+            slotType: twoWay
+              ? RosterSlotType.twoWay
+              : { not: RosterSlotType.twoWay },
+          },
+        }),
+      ]);
+
+      const limit = twoWay ? settings?.maxTwoWay : settings?.maxRosterSize;
+      if (limit !== undefined && rostered >= limit) {
+        throw new AppError(
+          HttpStatus.BAD_REQUEST,
+          twoWay
+            ? `This team already has ${limit} two-way players.`
+            : `This roster is full at ${limit} players.`,
+        );
+      }
+    }
 
     // Rule 11.9 — the hold is the slot's Year 1 scale salary, and the scale
     // only covers the thirty first-round slots. Read before the transaction
@@ -764,14 +772,14 @@ export class DraftLiveService {
           status: isRookie
             ? LeaguePlayerStatus.rightsHeld
             : LeaguePlayerStatus.rostered,
-          slotType: RosterSlotType.standard,
+          slotType: twoWay ? RosterSlotType.twoWay : RosterSlotType.standard,
         },
         update: {
           teamId: slot.teamId,
           status: isRookie
             ? LeaguePlayerStatus.rightsHeld
             : LeaguePlayerStatus.rostered,
-          slotType: RosterSlotType.standard,
+          slotType: twoWay ? RosterSlotType.twoWay : RosterSlotType.standard,
         },
         select: { id: true },
       });
@@ -785,7 +793,7 @@ export class DraftLiveService {
             leagueId: draft.leagueId,
             leaguePlayerId: leaguePlayer.id,
             teamId: slot.teamId,
-            contractType: ContractType.standard,
+            contractType,
             signedVia: SignedVia.capSpace,
             source: ContractSource.import,
             startSeasonStartYear: reference[0].seasonStartYear,
@@ -794,7 +802,8 @@ export class DraftLiveService {
               create: reference.map((year) => ({
                 seasonStartYear: year.seasonStartYear,
                 salary: year.salary,
-                capHit: year.salary,
+                // As on an import: a two-way deal never counts against the cap.
+                capHit: twoWay ? 0 : year.salary,
                 optionType: year.optionType,
                 guaranteeType: year.guaranteeType,
                 guaranteedAmount: year.guaranteedAmount,

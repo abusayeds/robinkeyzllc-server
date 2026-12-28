@@ -939,6 +939,44 @@ export class DfaOffersService {
   }
 
   /**
+   * V8 item 6 — what his own team pays per year to meet his ask, at the years
+   * he wants (and the option he wants): the offer screen's Re-sign fill, so
+   * the free agency page's "Pay this now and he signs" is the same figure.
+   * A minimum-track player asks his minimum.
+   */
+  async homeAsks(
+    teamId: number,
+    profiles: (Pick<
+      Situation['profile'],
+      'homeTeamId' | 'yearsWanted' | 'wantsOption' | 'isTop15' | 'minSalary'
+    > & { id: number; ask: number; minimumTrack: boolean })[],
+  ) {
+    const out = new Map<number, number>();
+    if (!profiles.length) return out;
+    const { tuning } = await this.market.agentSettings();
+    for (const p of profiles) {
+      if (p.minimumTrack) {
+        out.set(p.id, p.minSalary);
+        continue;
+      }
+      const n = p.yearsWanted;
+      const { pct } = this.visible(
+        { profile: p as Situation['profile'], tuning },
+        {
+          teamId,
+          salaries: Array.from({ length: n }, () => 1),
+          twoWay: false,
+          playerOption: p.wantsOption && n > 1,
+          teamOption: false,
+          contractType: ContractType.standard,
+        },
+      );
+      out.set(p.id, Math.round(p.ask / (1 + pct / 100)));
+    }
+    return out;
+  }
+
+  /**
    * V6: the value from what the owner can see — length, options, home team.
    * Used for the live check, the "For N years" line and the agent's reply;
    * hidden motivation and team tier count only when he decides (score()).
@@ -1048,6 +1086,9 @@ export class DfaOffersService {
       rules.maxYears,
     );
     const own = s.kind === DfaOfferKind.ownWindow;
+    // V8 item 6: his own team also sees (and starts at) his exact ask in the
+    // moratorium, as the free agency page's Your free agents section shows it.
+    const exactAsk = own || (s.isHome && s.clock.phase === 'moratorium');
 
     // §20 fill: exact ask (own window) or the middle of the range (FA),
     // adjusted for the length, capped by his max and the funding source.
@@ -1063,7 +1104,7 @@ export class DfaOffersService {
         contractType: ContractType.standard,
       }).pct;
     const lengthAdj = pctFor(years);
-    const target = own
+    const target = exactAsk
       ? s.profile.ask
       : Math.round((s.profile.rangeLow + s.profile.rangeHigh) / 2);
     const needed = Math.round(target / (1 + lengthAdj / 100));
@@ -1145,8 +1186,13 @@ export class DfaOffersService {
         wantsOption: s.profile.wantsOption,
         maxSalary: this.maxFor(s, false),
         minSalary: s.profile.minSalary,
-        // Own team in the own window sees his exact ask; everyone else the range.
-        ask: own ? s.profile.ask : null,
+        // His own team sees his exact ask (own window, moratorium); everyone
+        // else the range.
+        // V8 item 6: what his own team pays at the years he wants, the same
+        // figure as the free agency page's Your free agents section.
+        ask: exactAsk
+          ? Math.round(target / (1 + pctFor(s.profile.yearsWanted) / 100))
+          : null,
         range: own
           ? null
           : { low: s.profile.rangeLow, high: s.profile.rangeHigh },

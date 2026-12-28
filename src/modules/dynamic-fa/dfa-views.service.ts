@@ -8,6 +8,7 @@ import {
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
 import { TIER_LABEL } from '../cap/cap.tiers';
+import { cityOf } from '../draft/pick-terms';
 import { DfaContextService, type LeagueClock } from './dfa-context.service';
 import { DfaOffersService, FUNDING_LABEL } from './dfa-offers.service';
 import { DfaTradesService } from './dfa-trades.service';
@@ -142,12 +143,10 @@ export class DfaViewsService {
         wantsOption: true,
         rangeLow: true,
         rangeHigh: true,
-        marketValue: true,
-        marketBasis: true,
-        agePct: true,
-        temperaturePct: true,
-        bumpPct: true,
-        dropsApplied: true,
+        ask: true,
+        minSalary: true,
+        yearsWithTeam: true,
+        homeHasBird: true,
         nearingAlertAt: true,
         decisionAt: true,
         chosenOfferId: true,
@@ -200,12 +199,23 @@ export class DfaViewsService {
     });
     const teamById = new Map(teams.map((t) => [t.id, t]));
 
+    // V8 item 6: a team's own free agents get their own section, with the
+    // exact ask, during the own window and the moratorium. Once free agency
+    // opens they join everyone else (still marked as the team's own).
+    const ownSection =
+      clock.phase === 'ownWindow' || clock.phase === 'moratorium';
+    const ownAsks =
+      teamId && ownSection
+        ? await this.offers.homeAsks(
+            teamId,
+            profiles.filter((p) => p.homeTeamId === teamId),
+          )
+        : new Map<number, number>();
+
     const players = profiles.map((p) => {
       const o = ownByPlayer.get(p.leaguePlayerId);
-      const basis = p.marketBasis as {
-        basis?: string;
-        askUsesPreviousSeason?: boolean;
-      } | null;
+      const home = p.homeTeamId ? (teamById.get(p.homeTeamId) ?? null) : null;
+      const isOwn = !!teamId && p.homeTeamId === teamId;
       return {
         profileId: p.id,
         leaguePlayerId: p.leaguePlayerId,
@@ -215,19 +225,15 @@ export class DfaViewsService {
         age: p.age,
         minimumTrack: p.minimumTrack,
         isRestricted: p.isRestricted,
-        homeTeam: p.homeTeamId ? (teamById.get(p.homeTeamId) ?? null) : null,
+        homeTeam: home,
         askingRange: { low: p.rangeLow, high: p.rangeHigh },
-        wants: { years: p.yearsWanted, playerOption: p.wantsOption },
-        breakdown: {
-          marketValue: p.marketValue,
-          basis: basis?.basis ?? null,
-          askUsesPreviousSeason: basis?.askUsesPreviousSeason ?? false,
-          agePct: p.agePct,
-          temperaturePct: p.temperaturePct,
-          interestBumpPct: p.bumpPct,
-          dropsApplied: p.dropsApplied,
-          isTop15: p.isTop15,
-        },
+        // The 5th year is only his own team's to offer, so only it sees "4–5".
+        wants: wantsView(p, isOwn && home ? cityOf(home.name) : null),
+        isOwn,
+        // Only his own team ever sees the exact ask (what it pays to meet
+        // it, as Re-sign fills it); everyone else, the range.
+        exactAsk: isOwn ? (ownAsks.get(p.id) ?? null) : null,
+        birdYears: isOwn && p.homeHasBird ? p.yearsWithTeam : null,
         // A nearing alert is sent to the teams in talks only; each team sees
         // it on its own offer, never on the board.
         agreedWith:
@@ -657,4 +663,38 @@ export class DfaViewsService {
       signAndTradeRequests: await this.trades.requestsFor(leagueId, teamId),
     };
   }
+}
+
+/**
+ * V8 item 6 — the years he wants as the board shows them, by age (DFA spec):
+ * 4 at 26 and under, 4–5 at 27–30 (the 5th only from his own team with Bird
+ * rights, shown to that team only), 3 at 31–33, 2 at 34–36, 1–2 at 37 and up. A 37+ player's own draw
+ * stays hidden, so the board shows 1–2. Minimum track: 1–2 years.
+ */
+export function wantsView(
+  p: {
+    age: number;
+    minimumTrack: boolean;
+    homeHasBird: boolean;
+    wantsOption: boolean;
+  },
+  homeCity: string | null,
+) {
+  const range = (
+    min: number,
+    max: number,
+    fifthOnlyFrom: string | null = null,
+  ) => ({
+    min,
+    max,
+    playerOption: p.wantsOption,
+    fifthOnlyFrom,
+  });
+  if (p.minimumTrack) return { ...range(1, 2), playerOption: false };
+  if (p.age <= 26) return range(4, 4);
+  if (p.age <= 30)
+    return p.homeHasBird && homeCity ? range(4, 5, homeCity) : range(4, 4);
+  if (p.age <= 33) return range(3, 3);
+  if (p.age <= 36) return range(2, 2);
+  return range(1, 2);
 }

@@ -268,50 +268,62 @@ export class RosterService {
     // the league's own when it uses custom numbers. LeagueSettings.salaryCap
     // is the pre-Article-2 column and is 0 on every league, which is what left
     // this card showing a dash.
-    const [effective, rows, dead, holds, laterHolds] = await Promise.all([
-      this.capService.forLeague(leagueId, seasonStartYear),
-      this.prisma.leaguePlayer.findMany({
-        where: { leagueId, teamId },
-        select: ROSTER_SELECT,
-        orderBy: { player: { lastName: 'asc' } },
-      }),
-      this.prisma.deadMoney.findMany({
-        where: { leagueId, teamId, seasonStartYear },
-        select: {
-          id: true,
-          amount: true,
-          isStretched: true,
-          kind: true,
-          player: { select: { id: true, name: true } },
-        },
-      }),
-      this.prisma.capHold.findMany({
-        where: { leagueId, teamId, seasonStartYear },
-        select: {
-          id: true,
-          amount: true,
-          isQualifyingOffer: true,
-          qualifyingOffer: true,
-          rule: true,
-          basis: true,
-          previousSalary: true,
-          percent: true,
-          limit: true,
-          reSignCeiling: true,
-          leaguePlayer: {
-            select: {
-              id: true,
-              birdYears: true,
-              player: { select: { id: true, name: true } },
+    const [effective, rows, dead, holds, laterHolds, laterDead] =
+      await Promise.all([
+        this.capService.forLeague(leagueId, seasonStartYear),
+        this.prisma.leaguePlayer.findMany({
+          where: { leagueId, teamId },
+          select: ROSTER_SELECT,
+          orderBy: { player: { lastName: 'asc' } },
+        }),
+        this.prisma.deadMoney.findMany({
+          where: { leagueId, teamId, seasonStartYear },
+          select: {
+            id: true,
+            amount: true,
+            isStretched: true,
+            kind: true,
+            player: { select: { id: true, name: true } },
+          },
+        }),
+        this.prisma.capHold.findMany({
+          where: { leagueId, teamId, seasonStartYear },
+          select: {
+            id: true,
+            amount: true,
+            isQualifyingOffer: true,
+            qualifyingOffer: true,
+            rule: true,
+            basis: true,
+            previousSalary: true,
+            percent: true,
+            limit: true,
+            reSignCeiling: true,
+            leaguePlayer: {
+              select: {
+                id: true,
+                birdYears: true,
+                player: { select: { id: true, name: true } },
+              },
             },
           },
-        },
-      }),
-      // V6 (client notes page 39) — a hold sits in his row in every season
-      // the team holds his rights without a contract, not only this one.
-      // V7 item 11 — and in the season after every contract ends.
-      this.capHolds.laterHolds(leagueId, teamId, seasonStartYear),
-    ]);
+        }),
+        // V6 (client notes page 39) — a hold sits in his row in every season
+        // the team holds his rights without a contract, not only this one.
+        // V7 item 11 — and in the season after every contract ends.
+        this.capHolds.laterHolds(leagueId, teamId, seasonStartYear),
+        // V8 item 12 — dead money in every later season too, so the contracts
+        // table puts each charge in its own season's column.
+        this.prisma.deadMoney.findMany({
+          where: { leagueId, teamId, seasonStartYear: { gt: seasonStartYear } },
+          select: {
+            id: true,
+            amount: true,
+            seasonStartYear: true,
+            player: { select: { id: true, name: true } },
+          },
+        }),
+      ]);
 
     const players = rows.map((row) =>
       this.toPlayer(row, seasonStartYear, service),
@@ -397,6 +409,17 @@ export class RosterService {
         })),
         ...laterHolds,
       ],
+      // V8 item 12 — every season's dead money, this one included.
+      deadMoneyCells: [
+        ...dead.map((row) => ({ ...row, seasonStartYear })),
+        ...laterDead,
+      ].map((row) => ({
+        id: row.id,
+        playerId: row.player?.id ?? null,
+        name: row.player?.name ?? 'Second-Apron repeater charge',
+        seasonStartYear: row.seasonStartYear,
+        amount: row.amount,
+      })),
       players,
     };
   }

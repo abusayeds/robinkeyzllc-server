@@ -39,9 +39,14 @@ export class NewsController {
     @CurrentUser('id') userId: number,
     @Query('limit') limit?: string,
     @Query('category') category?: string,
+    @Query('season') season?: string,
   ) {
     const data = await this.newsService.feed(leagueId, userId, {
       limit: limit ? Number(limit) || undefined : undefined,
+      season:
+        Number.isInteger(Number(season)) && Number(season) > 1900
+          ? Number(season)
+          : undefined,
       category: NEWS_CATEGORIES.includes(category as NewsCategory)
         ? (category as NewsCategory)
         : undefined,

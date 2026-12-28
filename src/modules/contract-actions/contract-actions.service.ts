@@ -2,6 +2,7 @@ import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import {
   ContractSource,
+  ContractEnd,
   ContractType,
   DraftKind,
   GuaranteeType,
@@ -491,7 +492,9 @@ export class ContractActionsService {
         contractType: true,
         draftRound: true,
         leaguePlayerId: true,
-        years: { select: { seasonStartYear: true, salary: true } },
+        years: {
+          select: { seasonStartYear: true, salary: true, optionType: true },
+        },
         leaguePlayer: { select: { player: { select: { name: true } } } },
       },
     });
@@ -516,8 +519,10 @@ export class ContractActionsService {
       return;
     }
 
-    const salary =
-      contract.years.find((y) => y.seasonStartYear === optionYear)?.salary ?? 0;
+    const declinedYear = contract.years.find(
+      (y) => y.seasonStartYear === optionYear,
+    );
+    const salary = declinedYear?.salary ?? 0;
     const rookie =
       contract.contractType === ContractType.rookieScale &&
       contract.draftRound !== 2;
@@ -530,6 +535,17 @@ export class ContractActionsService {
         data: {
           endSeasonStartYear: optionYear - 1,
           ...(rookie ? { declinedOptionAmount: salary } : {}),
+          // V8 item 4: the archive keeps the declined season, which is
+          // taken off the contract above.
+          endedHow: ContractEnd.optionDeclined,
+          endedAt: now,
+          declinedOption: {
+            seasonStartYear: optionYear,
+            salary,
+            optionType: declinedYear?.optionType ?? null,
+            decidedAt: now.toISOString(),
+            auto,
+          },
         },
       });
     });

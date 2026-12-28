@@ -1,0 +1,39 @@
+// V8 item 4: each league's history archive.
+//
+// One row per league, season and section, written once and never changed:
+// there is no update or delete route. Everything but transactions and the
+// commissioner log is a season-end snapshot taken just before rollover;
+// those two are saved the moment they happen (their own tables, with the
+// season on each row). An import league's imported rosters and contracts are
+// its starting snapshot (section importStart).
+model LeagueSeasonArchive {
+  id              Int            @id @default(autoincrement())
+  leagueId        Int
+  seasonStartYear Int
+  section         ArchiveSection
+  data            Json
+  createdAt       DateTime       @default(now())
+
+  league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
+
+  @@unique([leagueId, seasonStartYear, section])
+}
+
+enum ArchiveSection {
+  importStart
+  settings
+  standings
+  teams
+  contracts
+  freeAgency
+  draft
+  rankings
+}
+
+// How a contract ended, written the moment it ends. A trade does not end a
+// contract (it moves with him); the archive reads trades from the trade.
+enum ContractEnd {
+  expired
+  waived
+  optionDeclined
+}

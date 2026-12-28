@@ -50,6 +50,7 @@ model League {
   leagueContractReferences LeagueContractReference[]
   priorHonors              LeaguePriorHonor[]
   rollovers                LeagueRollover[]
+  seasonArchives           LeagueSeasonArchive[]
 
   @@index([createdById])
   @@index([visibility, isDeleted])

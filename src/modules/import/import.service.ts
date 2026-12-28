@@ -12,6 +12,7 @@ import {
   RosterSlotType,
 } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
+import { HistoryService } from '../history/history.service';
 import { PrismaService } from '../../prisma/prisma.service';
 import { PlayerService } from '../player/player.service';
 import { normalizePlayerName } from '../player/player.normalize';
@@ -54,6 +55,7 @@ export class ImportService {
     private readonly playerService: PlayerService,
     private readonly averageSalary: AverageSalaryService,
     private readonly capHolds: CapHoldService,
+    private readonly history: HistoryService,
   ) {}
 
   /**
@@ -603,6 +605,10 @@ export class ImportService {
     for (const { seasonStartYear: season } of holdSeasons) {
       await this.capHolds.recalculate(leagueId, season);
     }
+
+    // V8 item 4: the imported rosters and contracts are the league's
+    // starting snapshot in its history archive.
+    await this.history.archiveImport(batchId);
 
     return this.getPreview(leagueId, batchId);
   }

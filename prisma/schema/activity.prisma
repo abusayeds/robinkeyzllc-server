@@ -2,13 +2,15 @@
 // such as resetting the salary cap to the default (item 22) or freezing a
 // draft pick by hand (item 18). Each row is also posted to League News.
 model LeagueActivity {
-  id          Int                @id @default(autoincrement())
-  leagueId    Int
-  kind        LeagueActivityKind
-  summary     String
+  id              Int                @id @default(autoincrement())
+  leagueId        Int
+  kind            LeagueActivityKind
+  summary         String
   // The commissioner who acted. Kept as a plain id: the log outlives users.
-  createdById Int?
-  createdAt   DateTime           @default(now())
+  createdById     Int?
+  // V8 item 4: the league season it happened in.
+  seasonStartYear Int?
+  createdAt       DateTime           @default(now())
 
   league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)
 
@@ -19,4 +21,8 @@ enum LeagueActivityKind {
   capReset
   pickFreeze
   pickUnfreeze
+  // V8 item 4: settings, calendar and record edits.
+  settingsChange
+  calendarChange
+  recordEdit
 }

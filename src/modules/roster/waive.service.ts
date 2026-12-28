@@ -1,5 +1,6 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import {
+  ContractEnd,
   ContractOptionType,
   GuaranteeType,
   LeaguePlayerStatus,
@@ -160,7 +161,12 @@ export class WaiveService {
       if (plan.contractId !== null) {
         await tx.contract.update({
           where: { id: plan.contractId },
-          data: { isActive: false },
+          // V8 item 4: the archive records how it ended.
+          data: {
+            isActive: false,
+            endedHow: ContractEnd.waived,
+            endedAt: new Date(),
+          },
         });
       }
 

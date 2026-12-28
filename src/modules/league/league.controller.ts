@@ -100,8 +100,13 @@ export class LeagueController {
     @Res() res: Response,
     @Param('leagueId', ParseIntPipe) leagueId: number,
     @Body() payload: UpdateLeagueSettingsDto,
+    @CurrentUser('id') userId: number,
   ) {
-    const data = await this.leagueService.updateSettings(leagueId, payload);
+    const data = await this.leagueService.updateSettings(
+      leagueId,
+      payload,
+      userId,
+    );
 
     sendResponse(res, {
       statusCode: HttpStatus.OK,
@@ -214,10 +219,12 @@ export class LeagueController {
     @Res() res: Response,
     @Param('leagueId', ParseIntPipe) leagueId: number,
     @Body() payload: CreateCalendarEventDto,
+    @CurrentUser('id') userId: number,
   ) {
     const data = await this.leagueService.createCalendarEvent(
       leagueId,
       payload,
+      userId,
     );
 
     sendResponse(res, {
@@ -235,10 +242,12 @@ export class LeagueController {
     @Res() res: Response,
     @Param('leagueId', ParseIntPipe) leagueId: number,
     @Query() query: ListCalendarDto,
+    @CurrentUser('id') userId: number,
   ) {
     const data = await this.leagueService.rollOverCalendar(
       leagueId,
       query.season,
+      userId,
     );
 
     sendResponse(res, {
@@ -256,11 +265,13 @@ export class LeagueController {
     @Param('leagueId', ParseIntPipe) leagueId: number,
     @Param('eventId', ParseIntPipe) eventId: number,
     @Body() payload: UpdateCalendarEventDto,
+    @CurrentUser('id') userId: number,
   ) {
     const data = await this.leagueService.updateCalendarEvent(
       leagueId,
       eventId,
       payload,
+      userId,
     );
 
     sendResponse(res, {
@@ -277,10 +288,12 @@ export class LeagueController {
     @Res() res: Response,
     @Param('leagueId', ParseIntPipe) leagueId: number,
     @Param('eventId', ParseIntPipe) eventId: number,
+    @CurrentUser('id') userId: number,
   ) {
     const data = await this.leagueService.deleteCalendarEvent(
       leagueId,
       eventId,
+      userId,
     );
 
     sendResponse(res, {

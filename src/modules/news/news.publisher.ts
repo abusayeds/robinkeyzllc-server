@@ -7,6 +7,7 @@ import {
   Prisma,
   TradeAssetKind,
 } from '@prisma/client';
+import { parseSeasonLabel } from '../../utils/season';
 import { PrismaService } from '../../prisma/prisma.service';
 import { pickLabel } from '../draft/draft.rules';
 import {
@@ -30,6 +31,15 @@ export class NewsPublisher {
    * One post, written once: being asked twice is expected, not an error
    * worth failing a trade over.
    */
+  /** V8 item 4: the league season a news post or log row belongs to. */
+  private async seasonOf(tx: Prisma.TransactionClient, leagueId: number) {
+    const league = await tx.league.findUnique({
+      where: { id: leagueId },
+      select: { season: true },
+    });
+    return league ? parseSeasonLabel(league.season) : null;
+  }
+
   private async write(
     tx: Prisma.TransactionClient,
     input: {
@@ -47,6 +57,7 @@ export class NewsPublisher {
     const { count } = await tx.leagueNewsItem.createMany({
       data: {
         leagueId: input.leagueId,
+        seasonStartYear: await this.seasonOf(tx, input.leagueId),
         type: input.type,
         autoHeadline: headline,
         payload: input.payload as unknown as Prisma.InputJsonValue,
@@ -329,6 +340,7 @@ export class NewsPublisher {
     const row = await tx.leagueActivity.create({
       data: {
         leagueId: input.leagueId,
+        seasonStartYear: await this.seasonOf(tx, input.leagueId),
         kind: input.kind,
         summary: input.summary,
         createdById: input.userId,

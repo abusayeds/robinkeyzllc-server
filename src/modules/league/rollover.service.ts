@@ -1,12 +1,13 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron } from '@nestjs/schedule';
-import { Prisma } from '@prisma/client';
+import { ContractEnd, Prisma } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
 import { parseSeasonLabel } from '../../utils/season';
 import { AverageSalaryService } from '../cap/average-salary.service';
 import { CapHoldService } from '../cap/cap-hold.service';
 import { HardCapService } from '../cap/hard-cap.service';
 import { DraftPicksService } from '../draft/draft.picks.service';
+import { HistoryService } from '../history/history.service';
 import { TaxHistoryAdminService } from '../tax-history/tax-history-admin.service';
 import { LeagueService } from './league.service';
 import { eventStart, nextLeagueYearStart, seasonLabel } from './rule-dates';
@@ -35,6 +36,7 @@ export class RolloverService {
     private readonly taxHistory: TaxHistoryAdminService,
     private readonly capHolds: CapHoldService,
     private readonly draftPicks: DraftPicksService,
+    private readonly history: HistoryService,
   ) {}
 
   /**
@@ -114,6 +116,17 @@ export class RolloverService {
       const taxDay = await this.taxHistory.recordTaxDay(leagueId, from);
       const freezes = await this.taxHistory.applyPickFreezes(leagueId, from);
 
+      // V8 item 4: contracts whose last season just ended have expired.
+      const expired = await this.prisma.contract.updateMany({
+        where: { leagueId, endSeasonStartYear: from, endedHow: null },
+        data: { endedHow: ContractEnd.expired, endedAt: now },
+      });
+
+      // V8 item 4: the season that ended goes into the league's history
+      // archive, as it ended, before anything below changes it. A section
+      // already saved by an earlier, interrupted run is kept as it was.
+      const archived = await this.history.archiveSeason(leagueId, from);
+
       // Rule 4.6: every team starts the new league year with no hard cap.
       const hardCaps = await this.hardCap.clearForRollover(leagueId, to);
 
@@ -176,6 +189,8 @@ export class RolloverService {
         hardCapsCleared: hardCaps.cleared,
         taxDayRecorded: taxDay.recorded,
         picksFrozen: freezes.frozen,
+        contractsExpired: expired.count,
+        historySectionsSaved: archived,
       };
       this.logger.log(`League rolled over: ${JSON.stringify(summary)}`);
       return summary;

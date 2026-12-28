@@ -1,5 +1,6 @@
 import { HttpStatus, Injectable, Logger } from '@nestjs/common';
 import {
+  ContractEnd,
   ContractOptionType,
   ContractSource,
   ContractType,
@@ -749,6 +750,10 @@ export class DfaSigningService {
         data: {
           isActive: false,
           endsAt: reason === 'released' ? now : contract.endsAt,
+          // V8 item 4: released is a waiver; otherwise his 10 days ran out.
+          endedHow:
+            reason === 'released' ? ContractEnd.waived : ContractEnd.expired,
+          endedAt: now,
         },
       });
       if (year && year.capHit > 0) {

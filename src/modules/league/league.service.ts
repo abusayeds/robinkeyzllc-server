@@ -11,6 +11,7 @@ import {
   SeasonBlendPreset,
 } from '@prisma/client';
 import { NewsPublisher } from '../news/news.publisher';
+import { describeChanges, formatDate } from './activity-summary';
 import { PrismaService } from 'src/prisma/prisma.service';
 import { AppError } from '../../common/errors/appError';
 import { parseSeasonLabel } from '../../utils/season';
@@ -276,7 +277,11 @@ export class LeagueService {
     );
   }
 
-  async updateSettings(leagueId: number, payload: UpdateLeagueSettingsDto) {
+  async updateSettings(
+    leagueId: number,
+    payload: UpdateLeagueSettingsDto,
+    userId: number | null = null,
+  ) {
     const existing = await this.prisma.leagueSettings.upsert({
       where: { leagueId },
       update: {},
@@ -358,6 +363,25 @@ export class LeagueService {
       where: { leagueId },
       data,
     });
+
+    // V8 item 4: every settings change goes in the commissioner log.
+    const changes = describeChanges(
+      existing as unknown as Record<string, unknown>,
+      settings as unknown as Record<string, unknown>,
+      Object.keys(payload).filter(
+        (key) => (payload as Record<string, unknown>)[key] !== undefined,
+      ),
+    );
+    if (changes) {
+      await this.prisma.$transaction((tx) =>
+        this.news.logActivity(tx, {
+          leagueId,
+          kind: LeagueActivityKind.settingsChange,
+          userId,
+          summary: `Commissioner changes league settings: ${changes}.`,
+        }),
+      );
+    }
 
     // V6 (client notes page 39) — cap holds calculate automatically: a new
     // cap for this league works its calculated holds out again.
@@ -738,7 +762,11 @@ export class LeagueService {
     };
   }
 
-  async createCalendarEvent(leagueId: number, payload: CreateCalendarEventDto) {
+  async createCalendarEvent(
+    leagueId: number,
+    payload: CreateCalendarEventDto,
+    userId: number | null = null,
+  ) {
     const league = await this.prisma.league.findUniqueOrThrow({
       where: { id: leagueId },
       select: { season: true },
@@ -754,7 +782,7 @@ export class LeagueService {
       );
     }
 
-    return this.prisma.leagueCalendarEvent.create({
+    const created = await this.prisma.leagueCalendarEvent.create({
       data: {
         leagueId,
         season: payload.season ?? league.season,
@@ -768,12 +796,35 @@ export class LeagueService {
         time: payload.time?.trim() || null,
       },
     });
+    await this.logCalendar(
+      leagueId,
+      userId,
+      `Commissioner adds "${created.title}" to the ${created.season} calendar: ${formatDate(created.startDate)}${created.time ? `, ${created.time}` : ''}.`,
+    );
+    return created;
+  }
+
+  /** V8 item 4: a calendar change, in the commissioner log. */
+  private async logCalendar(
+    leagueId: number,
+    userId: number | null,
+    summary: string,
+  ) {
+    await this.prisma.$transaction((tx) =>
+      this.news.logActivity(tx, {
+        leagueId,
+        kind: LeagueActivityKind.calendarChange,
+        userId,
+        summary,
+      }),
+    );
   }
 
   async updateCalendarEvent(
     leagueId: number,
     eventId: number,
     payload: UpdateCalendarEventDto,
+    userId: number | null = null,
   ) {
     const existing = await this.findCalendarEvent(leagueId, eventId);
 
@@ -816,13 +867,30 @@ export class LeagueService {
       );
     }
 
-    return this.prisma.leagueCalendarEvent.update({
+    const updated = await this.prisma.leagueCalendarEvent.update({
       where: { id: eventId },
       data,
     });
+    const changes = describeChanges(
+      existing as unknown as Record<string, unknown>,
+      updated as unknown as Record<string, unknown>,
+      Object.keys(data),
+    );
+    if (changes) {
+      await this.logCalendar(
+        leagueId,
+        userId,
+        `Commissioner changes "${existing.title}" on the ${existing.season} calendar: ${changes}.`,
+      );
+    }
+    return updated;
   }
 
-  async deleteCalendarEvent(leagueId: number, eventId: number) {
+  async deleteCalendarEvent(
+    leagueId: number,
+    eventId: number,
+    userId: number | null = null,
+  ) {
     const event = await this.findCalendarEvent(leagueId, eventId);
 
     // V6 — the contract rules read this date. It can be moved, not removed.
@@ -834,6 +902,11 @@ export class LeagueService {
     }
 
     await this.prisma.leagueCalendarEvent.delete({ where: { id: eventId } });
+    await this.logCalendar(
+      leagueId,
+      userId,
+      `Commissioner removes "${event.title}" from the ${event.season} calendar.`,
+    );
 
     return null;
   }
@@ -845,7 +918,11 @@ export class LeagueService {
   // season's dates (its Contract Years Roll Over date included) ahead of
   // time. The money side of a new league year happens on that date, in
   // RolloverService.
-  async rollOverCalendar(leagueId: number, fromSeason?: string) {
+  async rollOverCalendar(
+    leagueId: number,
+    fromSeason?: string,
+    userId: number | null = null,
+  ) {
     const league = await this.prisma.league.findUniqueOrThrow({
       where: { id: leagueId },
       select: { season: true },
@@ -865,6 +942,13 @@ export class LeagueService {
     }
 
     const created = await this.copyCalendarForward(leagueId, source);
+    if (created) {
+      await this.logCalendar(
+        leagueId,
+        userId,
+        `Commissioner creates the ${target} calendar.`,
+      );
+    }
     return { season: target, created };
   }
 

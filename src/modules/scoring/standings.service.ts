@@ -1,7 +1,13 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
-import { Conference, PlayoffRound, WeekPhase } from '@prisma/client';
+import {
+  Conference,
+  LeagueActivityKind,
+  PlayoffRound,
+  WeekPhase,
+} from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
 import { PrismaService } from '../../prisma/prisma.service';
+import { NewsPublisher } from '../news/news.publisher';
 import { parseSeasonLabel } from '../../utils/season';
 import {
   CATEGORIES,
@@ -56,7 +62,10 @@ export type StandingsRow = {
 
 @Injectable()
 export class StandingsService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly news: NewsPublisher,
+  ) {}
 
   async seasonOf(leagueId: number) {
     const league = await this.prisma.league.findFirst({
@@ -102,7 +111,7 @@ export class StandingsService {
     const [team, holder] = await Promise.all([
       this.prisma.team.findFirst({
         where: { id: teamId, leagueId },
-        select: { id: true },
+        select: { id: true, name: true, abbr: true, logo: true },
       }),
       this.prisma.teamMember.findFirst({
         where: { leagueId, teamId, userId },
@@ -122,6 +131,10 @@ export class StandingsService {
     }
 
     const { seasonStartYear } = await this.seasonOf(leagueId);
+    const before = await this.prisma.teamRecordEntry.findUnique({
+      where: { teamId_seasonStartYear: { teamId, seasonStartYear } },
+      select: { wins: true, losses: true, ties: true },
+    });
 
     await this.prisma.teamRecordEntry.upsert({
       where: { teamId_seasonStartYear: { teamId, seasonStartYear } },
@@ -141,6 +154,31 @@ export class StandingsService {
         updatedById: userId,
       },
     });
+
+    // V8 item 4: a commissioner setting another team's record is a record
+    // edit in the commissioner log. An owner entering his own is not.
+    const show = (r: { wins: number; losses: number; ties: number }) =>
+      `${r.wins}-${r.losses}${r.ties ? `-${r.ties}` : ''}`;
+    if (
+      !holder &&
+      canManageLeague &&
+      (!before || show(before) !== show(record))
+    ) {
+      await this.prisma.$transaction((tx) =>
+        this.news.logActivity(tx, {
+          leagueId,
+          kind: LeagueActivityKind.recordEdit,
+          userId,
+          summary: `Commissioner sets the ${team.name} record: ${before ? show(before) : '0-0'} → ${show(record)}.`,
+          team: {
+            teamId: team.id,
+            name: team.name,
+            abbr: team.abbr,
+            logo: team.logo,
+          },
+        }),
+      );
+    }
 
     return this.table(leagueId, seasonStartYear);
   }

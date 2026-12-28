@@ -1,12 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import {
+  ContractEnd,
   DfaOfferKind,
   DfaOfferStatus,
   DraftKind,
   FreeAgencyOfferStatus,
+  OptionDecision,
   TradeStatus,
 } from '@prisma/client';
 import { PrismaService } from '../../prisma/prisma.service';
+import { seasonLabel } from '../../utils/season';
+import { type SeasonWindow, windowFilter } from '../league/season-window';
 import { pickLabel, roundLabel } from '../draft/draft.rules';
 
 /**
@@ -26,7 +30,11 @@ export type TransactionType =
   | 'Extension Signed'
   | 'Player Waived'
   | 'Player Drafted'
-  | 'Draft Pick Traded';
+  | 'Draft Pick Traded'
+  // V8 item 4: option decisions and qualifying offers are transactions too.
+  | 'Option Exercised'
+  | 'Option Declined'
+  | 'Qualifying Offer';
 
 /** The page's tabs group the types; a type belongs to exactly one. */
 export type TransactionCategory = 'Trades' | 'Signings' | 'Waivers' | 'Draft';
@@ -60,15 +68,27 @@ export class TransactionsService {
    */
   async feed(
     leagueId: number,
-    options: { teamId?: number | null; take?: number } = {},
+    options: {
+      teamId?: number | null;
+      take?: number;
+      /** V8 item 4: only this season's moves. */
+      window?: SeasonWindow | null;
+    } = {},
   ): Promise<TransactionItem[]> {
     const take = options.take ?? 50;
     const mine = options.teamId ?? null;
+    const range = windowFilter(options.window);
+    const at = <K extends string>(key: K) =>
+      (range ? { [key]: range } : {}) as Partial<Record<K, typeof range>>;
 
     const [trades, signings, waivers, pickEvents, selections, extensions] =
       await Promise.all([
         this.prisma.trade.findMany({
-          where: { leagueId, status: TradeStatus.processed },
+          where: {
+            leagueId,
+            status: TradeStatus.processed,
+            ...at('processedAt'),
+          },
           orderBy: { processedAt: 'desc' },
           take,
           select: {
@@ -93,7 +113,11 @@ export class TransactionsService {
           },
         }),
         this.prisma.freeAgencyOffer.findMany({
-          where: { leagueId, status: FreeAgencyOfferStatus.accepted },
+          where: {
+            leagueId,
+            status: FreeAgencyOfferStatus.accepted,
+            ...at('respondedAt'),
+          },
           orderBy: { respondedAt: 'desc' },
           take,
           select: {
@@ -110,7 +134,7 @@ export class TransactionsService {
         // player with nothing guaranteed is waived and owes nothing, and that is
         // still a transaction.
         this.prisma.waiver.findMany({
-          where: { leagueId },
+          where: { leagueId, ...at('createdAt') },
           orderBy: { createdAt: 'desc' },
           take,
           select: {
@@ -124,7 +148,7 @@ export class TransactionsService {
           },
         }),
         this.prisma.draftPickEvent.findMany({
-          where: { pick: { leagueId } },
+          where: { pick: { leagueId }, ...at('createdAt') },
           orderBy: { createdAt: 'desc' },
           take,
           select: {
@@ -142,7 +166,7 @@ export class TransactionsService {
         this.prisma.draftOrderSlot.findMany({
           where: {
             draft: { leagueId },
-            pickedAt: { not: null },
+            pickedAt: range ?? { not: null },
             playerId: { not: null },
           },
           orderBy: { pickedAt: 'desc' },
@@ -163,7 +187,7 @@ export class TransactionsService {
             leagueId,
             kind: DfaOfferKind.extension,
             status: DfaOfferStatus.signed,
-            signedAt: { not: null },
+            signedAt: range ?? { not: null },
           },
           orderBy: { signedAt: 'desc' },
           take,
@@ -322,6 +346,114 @@ export class TransactionsService {
         at: event.createdAt,
         mine: mine !== null && teamIds.includes(mine),
         teamIds,
+      });
+    }
+
+    // V8 item 4: option decisions (a declined option is taken off the
+    // contract, so it is read from the record kept on the contract) and
+    // qualifying offers.
+    const contractSelect = {
+      id: true,
+      team: { select: { id: true, name: true } },
+      leaguePlayer: { select: { player: { select: { name: true } } } },
+    } as const;
+    const [exercised, declined, qualifying] = await Promise.all([
+      this.prisma.contractYear.findMany({
+        where: {
+          contract: { leagueId },
+          optionDecision: OptionDecision.exercised,
+          optionDecidedAt: range ?? { not: null },
+        },
+        orderBy: { optionDecidedAt: 'desc' },
+        take,
+        select: {
+          id: true,
+          seasonStartYear: true,
+          salary: true,
+          optionType: true,
+          optionDecidedAt: true,
+          optionAutoDecided: true,
+          contract: { select: contractSelect },
+        },
+      }),
+      this.prisma.contract.findMany({
+        where: {
+          leagueId,
+          endedHow: ContractEnd.optionDeclined,
+          endedAt: range ?? { not: null },
+        },
+        orderBy: { endedAt: 'desc' },
+        take,
+        select: { ...contractSelect, endedAt: true, declinedOption: true },
+      }),
+      this.prisma.contract.findMany({
+        where: { leagueId, qualifyingOfferAt: range ?? { not: null } },
+        orderBy: { qualifyingOfferAt: 'desc' },
+        take,
+        select: {
+          ...contractSelect,
+          qualifyingOfferAt: true,
+          qualifyingOfferAmount: true,
+        },
+      }),
+    ]);
+
+    const optionName = (type: string | null | undefined) =>
+      type === 'player'
+        ? 'player option'
+        : type === 'team'
+          ? 'team option'
+          : 'option';
+
+    for (const row of exercised) {
+      if (!row.optionDecidedAt) continue;
+      const team = row.contract.team;
+      items.push({
+        id: `option-in-${row.id}`,
+        type: 'Option Exercised',
+        category: 'Signings',
+        teams: team.name,
+        description: `${row.contract.leaguePlayer.player.name} — ${seasonLabel(row.seasonStartYear)} ${optionName(row.optionType)} exercised, ${money(row.salary)}${row.optionAutoDecided ? ' (automatic)' : ''}`,
+        date: row.optionDecidedAt.toISOString(),
+        at: row.optionDecidedAt,
+        mine: mine !== null && team.id === mine,
+        teamIds: [team.id],
+      });
+    }
+
+    for (const row of declined) {
+      if (!row.endedAt) continue;
+      const option = (row.declinedOption ?? {}) as {
+        seasonStartYear?: number;
+        salary?: number;
+        optionType?: string | null;
+        auto?: boolean;
+      };
+      items.push({
+        id: `option-out-${row.id}`,
+        type: 'Option Declined',
+        category: 'Signings',
+        teams: row.team.name,
+        description: `${row.leaguePlayer.player.name} — ${option.seasonStartYear ? `${seasonLabel(option.seasonStartYear)} ` : ''}${optionName(option.optionType)} declined${option.salary ? `, ${money(option.salary)}` : ''}${option.auto ? ' (automatic)' : ''}`,
+        date: row.endedAt.toISOString(),
+        at: row.endedAt,
+        mine: mine !== null && row.team.id === mine,
+        teamIds: [row.team.id],
+      });
+    }
+
+    for (const row of qualifying) {
+      if (!row.qualifyingOfferAt) continue;
+      items.push({
+        id: `qo-${row.id}`,
+        type: 'Qualifying Offer',
+        category: 'Signings',
+        teams: row.team.name,
+        description: `${row.leaguePlayer.player.name} — qualifying offer${row.qualifyingOfferAmount ? `, ${money(row.qualifyingOfferAmount)}` : ''}`,
+        date: row.qualifyingOfferAt.toISOString(),
+        at: row.qualifyingOfferAt,
+        mine: mine !== null && row.team.id === mine,
+        teamIds: [row.team.id],
       });
     }
 

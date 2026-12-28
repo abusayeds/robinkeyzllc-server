@@ -45,6 +45,9 @@ model LeagueNewsItem {
   sourceType NewsItemSource
   sourceId   Int
 
+  // V8 item 4: the league season it was posted in, for the season filter.
+  seasonStartYear Int?
+
   createdAt DateTime @default(now())
 
   league League @relation(fields: [leagueId], references: [id], onDelete: Cascade)

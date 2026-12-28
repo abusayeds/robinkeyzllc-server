@@ -1,6 +1,7 @@
 import { HttpStatus, Injectable } from '@nestjs/common';
 import { NewsItemTier, NewsItemType } from '@prisma/client';
 import { AppError } from '../../common/errors/appError';
+import { seasonLabel } from '../../utils/season';
 import { PrismaService } from '../../prisma/prisma.service';
 import { excerptOf, type NewsPayload } from './news.breaking';
 
@@ -176,7 +177,12 @@ export class NewsService {
   async feed(
     leagueId: number,
     userId: number,
-    options: { limit?: number; category?: NewsCategory } = {},
+    options: {
+      limit?: number;
+      category?: NewsCategory;
+      /** V8 item 4: one season's posts only. */
+      season?: number;
+    } = {},
   ) {
     const LIMIT = Math.min(Math.max(options.limit ?? PAGE, 1), MAX);
     const category = options.category;
@@ -213,6 +219,7 @@ export class NewsService {
             where: {
               leagueId,
               ...(postTypes ? { type: { in: postTypes } } : {}),
+              ...(options.season ? { seasonStartYear: options.season } : {}),
             },
             orderBy: { createdAt: 'desc' },
             take: LIMIT + 1,
@@ -220,7 +227,12 @@ export class NewsService {
       !wantDates
         ? Promise.resolve([])
         : this.prisma.leagueCalendarEvent.findMany({
-            where: { leagueId, season: league.season },
+            where: {
+              leagueId,
+              season: options.season
+                ? seasonLabel(options.season)
+                : league.season,
+            },
             orderBy: { startDate: 'desc' },
             take: LIMIT + 1,
             select: {

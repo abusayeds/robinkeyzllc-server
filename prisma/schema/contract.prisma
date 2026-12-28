@@ -121,6 +121,12 @@ model Contract {
 
   isActive Boolean @default(true)
 
+  // V8 item 4: how and when it ended, and a declined option year (the
+  // option row itself is removed so the cap stops counting it).
+  endedHow       ContractEnd?
+  endedAt        DateTime?
+  declinedOption Json?
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 

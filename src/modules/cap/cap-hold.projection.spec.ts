@@ -28,12 +28,14 @@ describe('V7 projected cap holds', () => {
   };
 
   it('counts the seasons he plays out before the hold', () => {
-    // Ends this season: the Bird years he has now.
-    expect(projectedBirdYears(2, 2027, 2026)).toBe(2);
-    // Ends next season: one more.
-    expect(projectedBirdYears(1, 2028, 2026)).toBe(2);
+    // Ends this season: the rollover adds this season first.
+    expect(projectedBirdYears(2, 2027, 2026)).toBe(3);
+    // Ends next season: one more again.
+    expect(projectedBirdYears(1, 2028, 2026)).toBe(3);
     // This season's own hold reads him as he is.
     expect(projectedBirdYears(3, 2026, 2026)).toBe(3);
+    // A startup rookie with 3 seasons left (Cooper Flagg) reaches full Bird.
+    expect(projectedBirdYears(0, 2029, 2026)).toBe(3);
   });
 
   it('Early Bird 130%: Buddy Hield', () => {

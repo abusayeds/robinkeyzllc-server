@@ -58,17 +58,18 @@ export type LaterHold = Omit<ProjectedHold, 'teamId' | 'basis'> & {
 };
 
 /**
- * Bird years he will have when his contract ends: one more for every season
- * he plays out with the team before the hold's season. The new league year
- * adds the one for the season just ended, so a hold for the season after it
- * reads the same figure before and after the rollover.
+ * Bird years he will have when his hold starts: one more for every season he
+ * plays out with the team before the hold's season, this one included. The
+ * rollover adds the season just ended before it writes the holds, so this is
+ * the figure the rollover will use (a startup rookie on a 3-season deal
+ * reaches 3, full Bird). This season's own hold reads him as he is.
  */
 export function projectedBirdYears(
   birdYears: number,
   holdSeason: number,
   currentSeason: number,
 ) {
-  return birdYears + Math.max(0, holdSeason - 1 - currentSeason);
+  return birdYears + Math.max(0, holdSeason - currentSeason);
 }
 
 type HoldContext = CapHoldContext & {
